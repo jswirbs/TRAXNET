@@ -15,7 +15,7 @@ export async function aboutFromDiscogs(source: string | null): Promise<AboutRun[
   return linkDiscogsText(source, lookup);
 }
 
-async function fetchDiscogsLookup(keys: DiscogsKeys): Promise<DiscogsLookup> {
+export async function fetchDiscogsLookup(keys: DiscogsKeys): Promise<DiscogsLookup> {
   const lookup = emptyDiscogsLookup();
   await Promise.all([
     fillNames(lookup.artistByName, lookup.artistByFold, "artist", "artistSearch", keys.artistNames),

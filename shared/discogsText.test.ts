@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discogsKeys, discogsMentionUrl, emptyDiscogsLookup, linkDiscogsText, type DiscogsLookup } from "./discogsText.js";
+import { discogsKeys, discogsMentionUrl, emptyDiscogsLookup, linkDiscogsText, plainDiscogsText, type DiscogsLookup } from "./discogsText.js";
 import type { AboutMention, AboutRun } from "./types.js";
 
 function mentions(runs: AboutRun[]): AboutMention[] {
@@ -180,4 +180,18 @@ test("a non-http url and an unknown tag are left alone", () => {
 test("plain prose, including line breaks, is unchanged", () => {
   const source = "Line one.\r\n\r\nLine two.";
   assert.deepEqual(linkDiscogsText(source, emptyDiscogsLookup()), [{ kind: "text", text: source }]);
+});
+
+test("plain text keeps linked names and drops markup", () => {
+  const lookup = emptyDiscogsLookup();
+  lookup.artistById.set(265405, "DJ Bus Replacement Service");
+  lookup.labelByName.set("Blueprint", 12);
+  const text = plainDiscogsText(
+    "English electronic musician and DJ.\nMarried to [a265405]. Runs [l=Blueprint] and [b][i]not[/i][/b] a [url=https://example.com/bio]site[/url]. See [a999].",
+    lookup,
+  );
+  assert.equal(
+    text,
+    "English electronic musician and DJ. Married to DJ Bus Replacement Service. Runs Blueprint and not a site. See.",
+  );
 });

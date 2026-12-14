@@ -89,6 +89,11 @@ export function linkDiscogsText(source: string, lookup: DiscogsLookup): AboutRun
   return applyRuns(parseDiscogsText(source), lookup);
 }
 
+/** Profile or notes with Discogs tags removed and linked names left as words. */
+export function plainDiscogsText(source: string, lookup: DiscogsLookup): string {
+  return collapseBlurb(flattenRuns(linkDiscogsText(source, lookup)));
+}
+
 export function discogsMentionUrl(mention: AboutMention): string {
   if (mention.id != null) return `https://www.discogs.com/${mention.entity}/${mention.id}`;
   const type = mention.entity === "master" ? "release" : mention.entity;
@@ -229,6 +234,31 @@ function applyRuns(nodes: Raw[], lookup: DiscogsLookup): AboutRun[] {
     runs.push(resolveMention(node, lookup));
   }
   return runs;
+}
+
+const UNRESOLVED_ID = /^(?:artist|label|release|master) \d+$/;
+
+function flattenRuns(runs: AboutRun[]): string {
+  return runs
+    .map((run) => {
+      if (run.kind === "text" || run.kind === "url") return run.text;
+      if (run.kind === "mention") return mentionWords(run);
+      return flattenRuns(run.children);
+    })
+    .join("");
+}
+
+/** An id tag we cannot name has no words of its own. Drop the "artist 123" stand-in. */
+function mentionWords(mention: AboutMention): string {
+  if (mention.id != null && !mention.inCatalog && UNRESOLVED_ID.test(mention.name)) return "";
+  return mention.name;
+}
+
+function collapseBlurb(text: string): string {
+  return text
+    .replace(/\s+/g, " ")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .trim();
 }
 
 function resolveMention(node: Raw & { kind: "mention" }, lookup: DiscogsLookup): AboutRun {

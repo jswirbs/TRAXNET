@@ -1,8 +1,10 @@
 import { asNumber, asString, asStrings, withSession } from "../shared/db.js";
 import { keepSeedComponent } from "../shared/connected.js";
 import { DEFAULT_NODE_CAP, IDENTITY_CAP, MAX_NODE_CAP, MIN_NODE_CAP, RELATED_LIST_LIMIT } from "../shared/constants.js";
+import { discogsKeys, emptyDiscogsLookup, plainDiscogsText, type DiscogsLookup } from "../shared/discogsText.js";
 import type { EntityType, ExploreMode, GraphLink, GraphNode, GraphPayload, Seed } from "../shared/types.js";
 import { catalog as listed, neoLabel } from "./cypher.js";
+import { fetchDiscogsLookup } from "./discogsText.js";
 import { packConnections, seedFullyPacked, type BridgedPiece, type CatalogPiece, type SeedCatalog } from "./packGraph.js";
 import { relatedDetailed, resolveSeed, uniqueSeeds, type DetailedRow } from "./queries.js";
 import { attachGraphThumbs } from "./images.js";
@@ -56,7 +58,7 @@ export async function attachGraphCaptions(nodes: GraphNode[]): Promise<void> {
       for (const record of result.records) {
         const id = asNumber(record.get("id"));
         if (id == null) continue;
-        profiles.set(`artist:${id}`, plainBlurb(asString(record.get("profile"))));
+        profiles.set(`artist:${id}`, asString(record.get("profile")));
       }
     }
     if (ids.label.length > 0) {
@@ -67,7 +69,7 @@ export async function attachGraphCaptions(nodes: GraphNode[]): Promise<void> {
       for (const record of result.records) {
         const id = asNumber(record.get("id"));
         if (id == null) continue;
-        profiles.set(`label:${id}`, plainBlurb(asString(record.get("profile"))));
+        profiles.set(`label:${id}`, asString(record.get("profile")));
       }
     }
     if (ids.release.length > 0) {
@@ -82,24 +84,25 @@ export async function attachGraphCaptions(nodes: GraphNode[]): Promise<void> {
       }
     }
   });
+  const lookup = await captionLookup([...profiles.values()]);
   for (const node of nodes) {
     const key = `${node.entityType}:${node.discogsId}`;
     if (node.entityType === "release") node.styles = styles.get(key) ?? [];
-    else node.profile = profiles.get(key) ?? null;
+    else node.profile = plainBlurb(profiles.get(key) ?? null, lookup);
   }
 }
 
-/** Strip Discogs markup and keep the blurb short for the graph payload. */
-function plainBlurb(raw: string | null): string | null {
+/** One lookup for every artist and label mention in the blurbs. */
+async function captionLookup(sources: (string | null)[]): Promise<DiscogsLookup> {
+  const text = sources.filter((source): source is string => Boolean(source)).join("\n");
+  if (!text) return emptyDiscogsLookup();
+  return fetchDiscogsLookup(discogsKeys(text));
+}
+
+/** Discogs markup becomes words, including the name behind an id link, kept short for the payload. */
+function plainBlurb(raw: string | null, lookup: DiscogsLookup): string | null {
   if (!raw) return null;
-  const text = raw
-    .replace(/\r\n/g, "\n")
-    .replace(/\[url=[^\]]*\]([\s\S]*?)\[\/url\]/gi, "$1")
-    .replace(/\[\/?(?:b|i|u|s)\]/gi, "")
-    .replace(/\[(?:a|l|r|m)=([^\]]+)\]/gi, "$1")
-    .replace(/\[(?:a|l|r|m)\d+\]/gi, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const text = plainDiscogsText(raw, lookup);
   if (!text) return null;
   return text.length > 240 ? `${text.slice(0, 239).trimEnd()}…` : text;
 }
