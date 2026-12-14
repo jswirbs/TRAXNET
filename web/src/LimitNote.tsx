@@ -4,9 +4,9 @@ import { openGraphSettings } from "./graphSettings";
 export function LimitNote() {
   return (
     <p className="path-empty-detail">
-      Some nodes and connections are hidden, which can limit results.{" "}
+      Some nodes and connections are hidden, which can limit results{" "}
       <button type="button" className="text-button" onClick={openGraphSettings}>
-        Go to settings.
+        Go to settings
       </button>
     </p>
   );

@@ -884,8 +884,8 @@ export function MissingDetail({ mention }: { mention: AboutMention }) {
 }
 
 function missingCopy(entity: AboutMention["entity"]): string {
-  if (entity === "master") return "This master release isn't in the catalog.";
-  return `This ${entity} isn't in the catalog.`;
+  if (entity === "master") return "This master release isn't in the catalog";
+  return `This ${entity} isn't in the catalog`;
 }
 
 function AboutView({ runs, onMention }: { runs: AboutRun[]; onMention: (mention: AboutMention) => void }) {

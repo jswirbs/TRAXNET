@@ -696,12 +696,12 @@ export function App() {
   const pathEmpty =
     pathProblem ??
     (pathWaiting
-      ? "Pick two entities to find a path from A to B."
+      ? "Pick two entities to find a path from A to B"
       : pathLoading
         ? "Searching the catalog"
         : pathMissing
-          ? `No path found within ${pathPayload.limit} hops.`
-          : "Pick two entities to find a path from A to B.");
+          ? `No path found within ${pathPayload.limit} hops`
+          : "Pick two entities to find a path from A to B");
 
   return (
     <div className="page">
@@ -846,7 +846,7 @@ export function App() {
               relatedType={exploreMode === "related" ? (nav.explore.related ?? seeds[0]?.type) : undefined}
               exploreMode={exploreMode}
               loading={exploreLoading}
-              emptyMessage="Add a seed to draw the neighborhood."
+              emptyMessage="Add a seed to draw the neighborhood"
               onStartPath={startPath}
             />
           ) : (

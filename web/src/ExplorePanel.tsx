@@ -170,7 +170,7 @@ export function ExplorePanel({
           )}
           {!loading && !error && listed.length === 0 && (
             <div className="path-empty loading-note">
-              <p>No nodes to show.</p>
+              <p>No nodes to show</p>
               {showLimited(show) && <LimitNote />}
             </div>
           )}

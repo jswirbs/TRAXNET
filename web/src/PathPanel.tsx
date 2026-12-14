@@ -273,7 +273,7 @@ export function PathPanel({
               </div>
             ) : tracks.length === 0 ? (
               <div className="path-empty">
-                <p>No releases on this path.</p>
+                <p>No releases on this path</p>
               </div>
             ) : (
               <ScrollList count={tracks.length}>
@@ -421,11 +421,11 @@ function emptyCopy(
 ): { title: string; limit?: boolean; tone: "plain" | "loading" | "error" } | null {
   const problem = pathProblemTitle(error);
   if (problem) return { title: problem, tone: "error" };
-  if (stops.some((stop) => stop == null)) return { title: "Pick two entities to find a path from A to B.", tone: "plain" };
+  if (stops.some((stop) => stop == null)) return { title: "Pick two entities to find a path from A to B", tone: "plain" };
   if (loading) return { title: "Searching the catalog", tone: "loading" };
   if (payload && (payload.shortestHops == null || payload.nodes.length === 0)) {
     return {
-      title: `No path found within ${payload.limit ?? PATH_MAX_HOPS} hops.`,
+      title: `No path found within ${payload.limit ?? PATH_MAX_HOPS} hops`,
       limit: limited,
       tone: "error",
     };
@@ -434,10 +434,10 @@ function emptyCopy(
 }
 
 export function pathProblemTitle(error: string | null): string | null {
-  if (error === "same_artist") return "That artist is already the other stop.";
-  if (error === "same_label") return "That label is already the other stop.";
-  if (error === "same_release") return "That release is already the other stop.";
-  if (error === "timeout") return "The path search timed out.";
-  if (error) return "The path search failed.";
+  if (error === "same_artist") return "That artist is already the other stop";
+  if (error === "same_label") return "That label is already the other stop";
+  if (error === "same_release") return "That release is already the other stop";
+  if (error === "timeout") return "The path search timed out";
+  if (error) return "The path search failed";
   return null;
 }

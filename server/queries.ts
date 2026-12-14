@@ -7,9 +7,11 @@ import { catalog, neoLabel, parseJson } from "./cypher.js";
 import { IDENTITY_CAP } from "../shared/constants.js";
 import { catalogScore, orderConnectionReleases, releaseTieScore, type TieRole } from "./rank.js";
 import {
+  artistCredit,
   catalogLine,
   creditSentence,
   formatReasons,
+  hasNamedArtist,
   releaseSpan,
   type NameBridge,
   type ReasonInput,
@@ -693,19 +695,29 @@ async function releasesTiedToArtist(id: number, seedName: string): Promise<Hit[]
      LIMIT 200`,
     { id },
   );
-  return records.map((record) => roleReleaseHit(record, seedName, rankRole(num(record, "rank")), false));
+  return records.map((record) => roleReleaseHit(record, seedName, rankRole(num(record, "rank")), null));
 }
 
 async function releasesTiedToLabel(id: number, seedName: string): Promise<Hit[]> {
   const records = await run(
-    `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)
+    `MATCH (l:Label {discogsId: $id})-[edge:ISSUED]->(r:Release)
+     WITH r, collect(edge.catno)[0] AS catno
+     OPTIONAL MATCH (credited:Artist)-[credit:PRIMARY_ON]->(r)
+     WITH r, catno, collect({id: credited.discogsId, name: credited.name, anv: credit.anv, bridge: coalesce(credited.bridge, false)}) AS artists
      RETURN r.discogsId AS id, r.title AS name, r.thumbUrl AS thumbUrl,
-            r.year AS year, r.country AS country, r.genres AS genres, r.styles AS styles
+            r.year AS year, r.country AS country, r.genres AS genres, r.styles AS styles,
+            r.compilation AS compilation, catno, artists
      ORDER BY coalesce(r.year, 0) DESC, r.discogsId
      LIMIT 200`,
     { id },
   );
-  return records.map((record) => roleReleaseHit(record, seedName, "issued", true));
+  const labels = await artistLabels(records);
+  return records.map((record) =>
+    roleReleaseHit(record, seedName, "issued", {
+      catno: catalogNumber(asString(record.get("catno"))),
+      artist: labels.get(num(record, "id")) ?? "Unknown",
+    }),
+  );
 }
 
 async function artistRolesOnRelease(id: number, seedName: string): Promise<Hit[]> {
@@ -742,11 +754,18 @@ async function labelRolesOnRelease(id: number, seedName: string): Promise<Hit[]>
   );
 }
 
-function roleReleaseHit(record: NeoRecord, seedName: string, role: TieRole, fromLabel: boolean): Hit {
+function roleReleaseHit(
+  record: NeoRecord,
+  seedName: string,
+  role: TieRole,
+  issued: { catno: string | null; artist: string } | null,
+): Hit {
   const year = numOrNull(record, "year");
   const hit = baseHit("release", record, releaseTieScore(role), {
     seedName,
-    direct: fromLabel ? catalogLine(null, year) : creditSentence(role === "primary" ? ["Primary"] : role === "remix" ? ["Remix"] : ["Appears"], role === "appearance"),
+    direct: issued
+      ? catalogLine(issued.catno, issued.artist)
+      : creditSentence(role === "primary" ? ["Primary"] : role === "remix" ? ["Remix"] : ["Appears"], role === "appearance"),
     score: { kind: "role", role },
   });
   hit.year = year;
@@ -770,7 +789,11 @@ type ConnectionRelease = {
   genres: string[];
   styles: string[];
   thumbUrl: string | null;
-  ties: { seedKey: string; role: TieRole }[];
+  artistLabel: string;
+  compilation: boolean;
+  /** Null once a primary name is on the release. Otherwise the pressing credits may still name someone. */
+  graphArtists: { name: string; anv: string | null; bridge: boolean }[] | null;
+  ties: { seedKey: string; role: TieRole; catno?: string | null }[];
   inputs: ReasonInput[];
 };
 
@@ -782,9 +805,11 @@ async function sharedConnectionReleases(seeds: Seed[], excluded: Set<string>): P
   const names = new Map<string, string>();
   await Promise.all(seeds.map(async (seed) => names.set(`${seed.type}:${seed.id}`, await lookupName(seed))));
   const found = new Map<number, ConnectionRelease>();
-  const remember = (record: NeoRecord, ties: { seedKey: string; role: TieRole }[]) => {
+  const remember = (record: NeoRecord, ties: ConnectionRelease["ties"]) => {
     const id = num(record, "id");
     if (excluded.has(`release:${id}`)) return;
+    const credited = releaseCredits(record.get("artists"));
+    const compilation = record.get("compilation") === true;
     const current = found.get(id) ?? {
       id,
       name: String(record.get("name")),
@@ -793,6 +818,9 @@ async function sharedConnectionReleases(seeds: Seed[], excluded: Set<string>): P
       genres: asStrings(record.get("genres")),
       styles: asStrings(record.get("styles")),
       thumbUrl: asString(record.get("thumbUrl")),
+      artistLabel: artistCredit(credited, compilation),
+      compilation,
+      graphArtists: hasNamedArtist(credited) ? null : credited,
       ties: [],
       inputs: [],
     };
@@ -804,7 +832,7 @@ async function sharedConnectionReleases(seeds: Seed[], excluded: Set<string>): P
         seedName,
         direct:
           tie.role === "issued"
-            ? catalogLine(null, current.year)
+            ? catalogLine(tie.catno ?? null, current.artistLabel)
             : creditSentence(tie.role === "primary" ? ["Primary"] : tie.role === "remix" ? ["Remix"] : ["Appears"], tie.role === "appearance"),
       });
     }
@@ -820,39 +848,43 @@ async function sharedConnectionReleases(seeds: Seed[], excluded: Set<string>): P
          id: id,
          role: CASE WHEN 'primary' IN roles THEN 'primary' WHEN 'appearance' IN roles THEN 'appearance' ELSE 'remix' END
        }) AS artistTies
-       OPTIONAL MATCH (l:Label)-[:ISSUED]->(r)
+       OPTIONAL MATCH (l:Label)-[edge:ISSUED]->(r)
        WHERE l.discogsId IN $labelIds
-       WITH r, artistTies, [x IN collect(DISTINCT l.discogsId) WHERE x IS NOT NULL] AS labelHits
+       WITH r, artistTies, l, collect(edge.catno)[0] AS catno
+       WITH r, artistTies, [x IN collect(CASE WHEN l IS NULL THEN null ELSE {id: l.discogsId, catno: catno} END) WHERE x IS NOT NULL] AS labelHits
        WHERE size(artistTies) + size(labelHits) >= 2
+       OPTIONAL MATCH (credited:Artist)-[credit:PRIMARY_ON]->(r)
+       WITH r, artistTies, labelHits, collect({id: credited.discogsId, name: credited.name, anv: credit.anv, bridge: coalesce(credited.bridge, false)}) AS artists
        RETURN r.discogsId AS id, r.title AS name, r.year AS year, r.thumbUrl AS thumbUrl,
               r.country AS country, r.genres AS genres, r.styles AS styles,
-              artistTies, labelHits`,
+              r.compilation AS compilation, artistTies, labelHits, artists`,
       { artistIds: artists.map((seed) => seed.id), labelIds: labels.map((seed) => seed.id) },
     );
     for (const record of records) {
       const artistTies = roleTies(record.get("artistTies"), "artist");
-      const labelHits = asIdList(record.get("labelHits")).map((id) => ({ seedKey: `label:${id}`, role: "issued" as const }));
-      remember(record, [...artistTies, ...labelHits]);
+      remember(record, [...artistTies, ...labelIssueTies(record.get("labelHits"))]);
     }
   }
   if (labels.length >= 2) {
     const records = await run(
       `UNWIND $labelIds AS id
-       MATCH (l:Label {discogsId: id})-[:ISSUED]->(r:Release)
-       WITH r, collect(DISTINCT id) AS labelHits
+       MATCH (l:Label {discogsId: id})-[edge:ISSUED]->(r:Release)
+       WITH r, l, collect(edge.catno)[0] AS catno
+       WITH r, collect({id: l.discogsId, catno: catno}) AS labelHits
        WHERE size(labelHits) >= 2
+       OPTIONAL MATCH (credited:Artist)-[credit:PRIMARY_ON]->(r)
+       WITH r, labelHits, collect({id: credited.discogsId, name: credited.name, anv: credit.anv, bridge: coalesce(credited.bridge, false)}) AS artists
        RETURN r.discogsId AS id, r.title AS name, r.year AS year, r.thumbUrl AS thumbUrl,
-              r.country AS country, r.genres AS genres, r.styles AS styles, labelHits`,
+              r.country AS country, r.genres AS genres, r.styles AS styles,
+              r.compilation AS compilation, labelHits, artists`,
       { labelIds: labels.map((seed) => seed.id) },
     );
     for (const record of records) {
-      remember(
-        record,
-        asIdList(record.get("labelHits")).map((id) => ({ seedKey: `label:${id}`, role: "issued" as const })),
-      );
+      remember(record, labelIssueTies(record.get("labelHits")));
     }
   }
 
+  await fillPressingArtists([...found.values()]);
   const ranked = orderConnectionReleases([...found.values()].filter((release) => new Set(release.ties.map((tie) => tie.seedKey)).size >= 2));
   return ranked.map((release) => {
     const { reason, reasons, scoreNote } = formatReasons(release.inputs);
@@ -886,9 +918,102 @@ function roleTies(value: unknown, type: "artist" | "label"): { seedKey: string; 
   return ties;
 }
 
-function asIdList(value: unknown): number[] {
+async function artistLabels(records: NeoRecord[]): Promise<Map<number, string>> {
+  const rows = records.map((record) => ({
+    id: num(record, "id"),
+    artists: releaseCredits(record.get("artists")),
+    compilation: record.get("compilation") === true,
+  }));
+  return labelsForCredits(rows);
+}
+
+async function fillPressingArtists(releases: ConnectionRelease[]): Promise<void> {
+  const pending = releases.filter((release) => release.graphArtists != null);
+  if (pending.length === 0) return;
+  const labels = await labelsForCredits(
+    pending.map((release) => ({
+      id: release.id,
+      artists: release.graphArtists ?? [],
+      compilation: release.compilation,
+    })),
+  );
+  for (const release of pending) {
+    const next = labels.get(release.id);
+    if (!next || next === release.artistLabel) continue;
+    release.artistLabel = next;
+    release.ties.forEach((tie, index) => {
+      if (tie.role !== "issued") return;
+      const input = release.inputs[index];
+      if (input) input.direct = catalogLine(tie.catno ?? null, next);
+    });
+  }
+}
+
+async function labelsForCredits(
+  rows: { id: number; artists: { name: string; anv: string | null; bridge: boolean }[]; compilation: boolean }[],
+): Promise<Map<number, string>> {
+  const labels = new Map<number, string>();
+  const missing: typeof rows = [];
+  for (const row of rows) {
+    if (labels.has(row.id)) continue;
+    if (hasNamedArtist(row.artists)) labels.set(row.id, artistCredit(row.artists, row.compilation));
+    else missing.push(row);
+  }
+  if (missing.length === 0) return labels;
+  const editions = await run(
+    `UNWIND $ids AS id
+     MATCH (e:Edition {discogsId: id})
+     RETURN e.discogsId AS id, e.credits AS credits`,
+    { ids: missing.map((row) => row.id) },
+  );
+  const credits = new Map<number, unknown>();
+  for (const edition of editions) credits.set(num(edition, "id"), edition.get("credits"));
+  for (const row of missing) {
+    labels.set(row.id, artistCredit(row.artists, row.compilation, mainPressingArtists(credits.get(row.id))));
+  }
+  return labels;
+}
+
+function mainPressingArtists(value: unknown): { name: string; anv: string | null }[] {
+  if (typeof value !== "string" || value.length === 0) return [];
+  const credits = parseJson<{ name?: string; anv?: string; role?: string; scope?: string }[]>(value, []);
+  return credits.flatMap((credit) => {
+    const role = credit.role?.trim() ?? "";
+    if (credit.scope !== "release" || (role !== "" && role !== "Main" && role !== "Primary")) return [];
+    return [{ name: credit.name ?? "", anv: credit.anv ?? null }];
+  });
+}
+
+function releaseCredits(value: unknown): { name: string; anv: string | null; bridge: boolean }[] {
   if (!Array.isArray(value)) return [];
-  return value.map((item) => asNumber(item)).filter((id): id is number => id != null);
+  const credits: { name: string; anv: string | null; bridge: boolean }[] = [];
+  for (const item of value) {
+    if (item == null || typeof item !== "object") continue;
+    const row = item as { id?: unknown; name?: unknown; anv?: unknown; bridge?: unknown };
+    const id = asNumber(row.id);
+    if (id == null || id <= 0) continue;
+    credits.push({
+      name: typeof row.name === "string" ? row.name : "",
+      anv: typeof row.anv === "string" ? row.anv : null,
+      bridge: row.bridge === true,
+    });
+  }
+  return credits;
+}
+
+function labelIssueTies(value: unknown): { seedKey: string; role: "issued"; catno: string | null }[] {
+  if (!Array.isArray(value)) return [];
+  const ties: { seedKey: string; role: "issued"; catno: string | null }[] = [];
+  const seen = new Set<number>();
+  for (const item of value) {
+    if (item == null || typeof item !== "object") continue;
+    const id = asNumber((item as { id?: unknown }).id);
+    if (id == null || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    const catno = (item as { catno?: unknown }).catno;
+    ties.push({ seedKey: `label:${id}`, role: "issued", catno: catalogNumber(typeof catno === "string" ? catno : null) });
+  }
+  return ties;
 }
 
 async function artistsOnLabel(id: number, seedName: string, limit?: number): Promise<Hit[]> {
@@ -913,16 +1038,20 @@ async function artistsOnLabel(id: number, seedName: string, limit?: number): Pro
 async function releasesOnLabel(id: number, seedName: string, limit?: number): Promise<Hit[]> {
   const records = await run(
     `MATCH (l:Label {discogsId: $id})-[edge:ISSUED]->(r:Release)
+     WITH r, collect(edge.catno)[0] AS catno
+     OPTIONAL MATCH (credited:Artist)-[credit:PRIMARY_ON]->(r)
+     WITH r, catno, collect({id: credited.discogsId, name: credited.name, anv: credit.anv, bridge: coalesce(credited.bridge, false)}) AS artists
      RETURN r.discogsId AS id, r.title AS name, r.thumbUrl AS thumbUrl,
             r.year AS year, r.country AS country, r.genres AS genres, r.styles AS styles,
-            edge.catno AS catno${limitTail(limit, "ORDER BY coalesce(r.year, 0) DESC, r.discogsId")}`,
+            r.compilation AS compilation, catno, artists${limitTail(limit, "ORDER BY coalesce(r.year, 0) DESC, r.discogsId")}`,
     { id },
   );
+  const labels = await artistLabels(records);
   return records.map((record) => {
     const year = numOrNull(record, "year");
     const hit = baseHit("release", record, 1, {
       seedName,
-      direct: catalogLine(asString(record.get("catno")), year),
+      direct: catalogLine(catalogNumber(asString(record.get("catno"))), labels.get(num(record, "id")) ?? "Unknown"),
     });
     hit.year = year;
     hit.country = asString(record.get("country"));
@@ -1051,11 +1180,14 @@ async function catalogReleases(type: "artist" | "label", id: number): Promise<Ca
       : `MATCH (l:Label {discogsId: $id})-[edge:ISSUED]->(r:Release)
          WITH r, collect(edge.catno)[0] AS catno
          OPTIONAL MATCH (e:Edition {discogsId: r.discogsId})
+         OPTIONAL MATCH (credited:Artist)-[credit:PRIMARY_ON]->(r)
+         WITH r, catno, e, collect({id: credited.discogsId, name: credited.name, anv: credit.anv, bridge: coalesce(credited.bridge, false)}) AS artists
          RETURN r.discogsId AS id, r.title AS name, r.thumbUrl AS thumbUrl,
                 r.year AS year, e.released AS released, r.styles AS styles,
-                false AS compilation, [] AS roles, catno`,
+                r.compilation AS compilation, artists, catno`,
     { id },
   );
+  const labels = type === "label" ? await artistLabels(records) : new Map<number, string>();
   const byId = new Map<number, CatalogRelease & { released: string | null }>();
   for (const record of records) {
     const releaseId = num(record, "id");
@@ -1070,7 +1202,7 @@ async function catalogReleases(type: "artist" | "label", id: number): Promise<Ca
       reason:
         type === "artist"
           ? creditSentence([...new Set(asStrings(record.get("roles")))], Boolean(record.get("compilation")))
-          : catalogLine(catalogNumber(asString(record.get("catno"))), year),
+          : catalogLine(catalogNumber(asString(record.get("catno"))), labels.get(releaseId) ?? "Unknown"),
       released: asString(record.get("released")),
     });
   }

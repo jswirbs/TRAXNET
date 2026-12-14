@@ -106,6 +106,8 @@ const IMAGE_DISC = 7;
 const IMAGE_SEED = 11;
 const SQUARE_GROW = 1.35;
 const HOVER_MIN_PX = 36;
+// Screen pixels. Hovered dots grow to this, enough for the buttons to clear the label.
+const DOT_HOVER_MIN_PX = 32;
 // Screen pixels. A white gap, then the type color, both outside the photo.
 const IMAGE_HAIRLINE = 1.25;
 const IMAGE_HALO = 3.5;
@@ -133,7 +135,7 @@ export function GraphView({
   onExploreNode,
   onStartPath,
   onRemoveNode,
-  emptyMessage = "Add a seed to draw the neighborhood.",
+  emptyMessage = "Add a seed to draw the neighborhood",
   showNodeCap = true,
   layout = "force",
   relatedType,
@@ -584,7 +586,7 @@ export function GraphView({
       const hovered = activeLayout !== "path" && hoverRef.current === node.id;
       const now = performance.now();
       const progress = imagesOn ? shapeNow(shapes.current, node.id, now) : 0;
-      const lift = imagesOn ? liftNow(shapes.current, node.id, now) : 0;
+      const lift = liftNow(shapes.current, node.id, now);
       const url = thumbUrlOf(node, knownThumbs.current);
       const knownMiss = knownThumbs.current.has(node.id) && knownThumbs.current.get(node.id) == null;
       let bitmap: HTMLImageElement | null = null;
@@ -634,14 +636,14 @@ export function GraphView({
       for (const node of under) {
         const now = performance.now();
         const progress = imagesOn ? shapeNow(shapes.current, node.id, now) : 0;
-        const lift = imagesOn ? liftNow(shapes.current, node.id, now) : 0;
+        const lift = liftNow(shapes.current, node.id, now);
         drawLabel(node, context, scale, nodeAlpha.current.get(node.id) ?? 1, 0, palette.fg, palette.bg, outerHalf(node, imagesOn, progress, lift, scale));
       }
       if (front) {
         paintNode(front, context, scale);
         const now = performance.now();
         const progress = imagesOn ? shapeNow(shapes.current, front.id, now) : 0;
-        const lift = imagesOn ? liftNow(shapes.current, front.id, now) : 0;
+        const lift = liftNow(shapes.current, front.id, now);
         const showSub = front.id === subNodeId.current ? subAlpha.current : 0;
         drawLabel(
           front,
@@ -678,7 +680,7 @@ export function GraphView({
       const zoom = graph.zoom();
       const now = performance.now();
       const progress = imagesOn ? shapeNow(shapes.current, node.id, now) : 0;
-      const lift = imagesOn ? liftNow(shapes.current, node.id, now) : 0;
+      const lift = liftNow(shapes.current, node.id, now);
       const radius = outerHalf(node, imagesOn, progress, lift, zoom) * zoom;
       const gap = LABEL_GAP * graph.zoom();
       play.style.left = `${point.x - radius - gap - PLAY_BUTTON}px`;
@@ -701,15 +703,16 @@ export function GraphView({
   }, [hoverNode, imagesOn]);
 
   // One hit shape for picking and for the canvas. Hovering a node only adds the
-  // button strips and, for a picture, grows the square. It never removes area,
-  // so the pointer that entered cannot fall outside and start the hover again.
+  // button strips and grows it: a picture into a square, a dot up to its floor.
+  // It never removes area, so the pointer that entered cannot fall outside and
+  // start the hover again.
   function nodeHit(node: DrawNode, zoom: number, hovered: boolean): NodeHit {
     const safe = Math.max(zoom, 0.01);
     const now = performance.now();
     const live = imagesOn ? shapeNow(shapes.current, node.id, now) : 0;
-    const liveLift = imagesOn ? liftNow(shapes.current, node.id, now) : 0;
+    const liveLift = liftNow(shapes.current, node.id, now);
     const progress = imagesOn && (hovered || node.id === selectedId) ? 1 : live;
-    const lift = imagesOn && hovered ? 1 : liveLift;
+    const lift = hovered ? 1 : liveLift;
     return {
       half: outerHalf(node, imagesOn, progress, lift, safe),
       square: imagesOn && progress > 0.001,
@@ -1176,7 +1179,7 @@ export function GraphView({
           </div>
         ) : !payload || data.nodes.length === 0 ? (
           <div className={`graph-empty${emptyItalic ? " loading-note" : ""}`}>
-            <p>{payload && payload.nodes.length > 0 ? "No nodes to show." : emptyMessage}</p>
+            <p>{payload && payload.nodes.length > 0 ? "No nodes to show" : emptyMessage}</p>
           </div>
         ) : ready ? (
           <ForceGraph2D
@@ -2682,10 +2685,10 @@ function restRadius(node: { seed: boolean }, images: boolean): number {
 
 function drawnHalf(node: { seed: boolean }, images: boolean, progress: number, lift: number, scale: number): number {
   const rest = restRadius(node, images);
-  if (!images) return rest;
+  const floor = (images ? HOVER_MIN_PX : DOT_HOVER_MIN_PX) / 2 / Math.max(scale, 0.01);
+  if (!images) return rest + Math.max(0, floor - rest) * lift;
   const grown = rest * SQUARE_GROW;
   const base = rest + (grown - rest) * progress;
-  const floor = HOVER_MIN_PX / 2 / Math.max(scale, 0.01);
   return base + Math.max(0, floor - grown) * lift;
 }
 
@@ -2738,7 +2741,7 @@ function advanceShapes(
   for (const node of nodes) {
     seen.add(node.id);
     const shapeTarget = images && (node.id === hoverId || node.id === selectedId) ? 1 : 0;
-    const liftTarget = images && node.id === hoverId ? 1 : 0;
+    const liftTarget = node.id === hoverId ? 1 : 0;
     const current = shapes.get(node.id);
     const shapeValue = current ? shapeSample(current.from, current.to, current.start, now) : 0;
     const liftValue = current ? shapeSample(current.liftFrom, current.liftTo, current.liftStart, now) : 0;

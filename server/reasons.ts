@@ -46,18 +46,18 @@ export type ReasonInput = {
   identity?: Array<"alias" | "member" | "group">;
 };
 
-const CATALOG = "Calculated from shared catalogue:\nA primary label counts 1, any other shared label 0.25, and a shared release 2.";
-const CATALOG_LINE = "A primary label counts 1, any other shared label 0.25, and a shared release 2.";
+const CATALOG = "Calculated from shared catalogue:\nA primary label counts 1, any other shared label 0.25, and a shared release 2";
+const CATALOG_LINE = "A primary label counts 1, any other shared label 0.25, and a shared release 2";
 const ROSTER =
-  "Calculated from shared roster:\nArtists on both labels count more when primary on both, and less when an artist is on many labels.\nA parent or sublabel link adds 1.5.";
+  "Calculated from shared roster:\nArtists on both labels count more when primary on both, and less when an artist is on many labels\nA parent or sublabel link adds 1.5";
 const ROSTER_LINE =
-  "Artists on both labels count more when primary on both, and less when an artist is on many labels.\nA parent or sublabel link adds 1.5.";
+  "Artists on both labels count more when primary on both, and less when an artist is on many labels\nA parent or sublabel link adds 1.5";
 const RELEASE =
-  "Calculated from shared releases:\nA shared label counts 2.\nA shared primary artist counts 4.\nShared credits count 1, up to 3.\nA shared style counts 1, up to 3.\nReleases within 3 years count 1.";
+  "Calculated from shared releases:\nA shared label counts 2\nA shared primary artist counts 4\nShared credits count 1, up to 3\nA shared style counts 1, up to 3\nReleases within 3 years count 1";
 const RELEASE_LINE =
-  "A shared label counts 2.\nA shared primary artist counts 4.\nShared credits count 1, up to 3.\nA shared style counts 1, up to 3.\nReleases within 3 years count 1.";
-const TIE_LINE = "On this label, a primary release counts 1, an appearance 0.5, and a remix 0.25, up to 4.";
-const ROLE_LINE = "A primary credit counts 2, an appearance 1, and a remix 0.5. Issuing the release counts 2.";
+  "A shared label counts 2\nA shared primary artist counts 4\nShared credits count 1, up to 3\nA shared style counts 1, up to 3\nReleases within 3 years count 1";
+const TIE_LINE = "On this label, a primary release counts 1, an appearance 0.5, and a remix 0.25, up to 4";
+const ROLE_LINE = "A primary credit counts 2, an appearance 1, and a remix 0.5\nIssuing the release counts 2";
 
 /** Turn per-seed pieces into the row sentence and the score tooltip. */
 export function formatReasons(pieces: ReasonInput[]): { reason: string; reasons: ReasonPiece[]; scoreNote: string } {
@@ -68,7 +68,7 @@ export function formatReasons(pieces: ReasonInput[]): { reason: string; reasons:
   if (reasons.length === 0) return { reason: "", reasons: [], scoreNote };
   if (reasons.length === 1) return { reason: reasons[0].text, reasons, scoreNote };
   return {
-    reason: reasons.map((piece) => `Via ${piece.seedName} — ${piece.text}`).join(" "),
+    reason: reasons.map((piece) => `Via ${piece.seedName} — ${piece.text}`).join(" · "),
     reasons,
     scoreNote,
   };
@@ -104,13 +104,13 @@ function scoreBody(pieces: Pick<ReasonInput, "seedName" | "score">[]): string {
   }
   if (kind === "credit") {
     return scored.length > 1
-      ? "Calculated from credits on these releases:\nEach credit scores 1. Those add up across the seeds."
-      : "Calculated from credits on this release:\nEach credit scores 1.";
+      ? "Calculated from credits on these releases:\nEach credit scores 1\nThose add up across the seeds"
+      : "Calculated from credits on this release:\nEach credit scores 1";
   }
   if (kind === "issued") {
     return scored.length > 1
-      ? "Calculated from the labels that issued these releases:\nEach label scores 1. Those add up across the seeds."
-      : "Calculated from the label that issued this release:\nEach label scores 1.";
+      ? "Calculated from the labels that issued these releases:\nEach label scores 1\nThose add up across the seeds"
+      : "Calculated from the label that issued this release:\nEach label scores 1";
   }
   if (kind === "releases") {
     return scored
@@ -159,7 +159,7 @@ function equation(score: ScoreInput): string {
   if (parts.length === 0) return "";
   const capped = score.kind === "tie" && score.primary + score.appearances * 0.5 + score.remixes * 0.25 > 4;
   const tail = capped ? ", capped at 4" : "";
-  return `${points(scoreValue(score))} = ${parts.join(" + ")}${tail}.`;
+  return `${points(scoreValue(score))} = ${parts.join(" + ")}${tail}`;
 }
 
 function scoreValue(score: ScoreInput): number {
@@ -186,8 +186,8 @@ function roleValue(role: Extract<ScoreInput, { kind: "role" }>["role"]): number 
 
 function releaseCountSentence(score: Extract<ScoreInput, { kind: "releases" }>): string {
   const noun = score.count === 1 ? "release" : "releases";
-  if (score.onLabel) return `${amount(score.count)} ${noun} on this label.`;
-  return `${amount(score.count)} ${noun} ${score.count === 1 ? "connects" : "connect"} them.`;
+  if (score.onLabel) return `${amount(score.count)} ${noun} on this label`;
+  return `${amount(score.count)} ${noun} ${score.count === 1 ? "connects" : "connect"} them`;
 }
 
 function scoreParts(score: ScoreInput): string[] {
@@ -247,32 +247,89 @@ export function releaseSpan(count: number, fromYear: number | null, toYear: numb
   const where = onLabel ? " on this label" : "";
   const years =
     fromYear == null ? "" : toYear == null || fromYear === toYear ? `, ${fromYear}` : `, ${fromYear}–${toYear}`;
-  return `${count} ${noun}${where}${years}.`;
+  return `${count} ${noun}${where}${years}`;
 }
 
-export function catalogLine(catno: string | null, year: number | null): string {
-  if (catno && year != null) return `${catno} · ${year}.`;
-  if (catno) return `${catno}.`;
-  if (year != null) return `${year}.`;
-  return "On this label.";
+/** Catalog number, then the aside: a year on a label row, an artist on a release row. */
+export function catalogLine(catno: string | null, aside: string | number | null): string {
+  const extra = aside == null ? "" : String(aside).trim();
+  if (catno && extra) return `${catno} · ${extra}`;
+  if (catno) return catno;
+  if (extra) return extra;
+  return "On this label";
+}
+
+const ARTIST_NAMES = 3;
+
+/**
+ * Who to print beside a catalog number.
+ * Up to three primary names. A compilation with no clear credit, or a longer bill, is Various.
+ * Unknown Artist, No Artist, and a release with nobody credited are Unknown.
+ */
+export function releaseArtistLabel(
+  artists: { name: string; anv?: string | null; bridge?: boolean }[],
+  compilation: boolean,
+): string {
+  const names = [
+    ...new Set(
+      artists
+        .filter((artist) => artist.bridge !== true)
+        .map((artist) => (artist.anv?.trim() || artist.name).trim())
+        .filter((name) => name.length > 0),
+    ),
+  ].sort((a, b) => a.localeCompare(b));
+  if (names.length > 0 && names.length <= ARTIST_NAMES) return names.join(", ");
+  if (compilation || names.length > ARTIST_NAMES || artists.some((artist) => variousName(artist))) return "Various";
+  return "Unknown";
+}
+
+function variousName(artist: { name: string; anv?: string | null }): boolean {
+  return /^various\b/i.test((artist.anv?.trim() || artist.name).trim());
+}
+
+function filingPage(name: string): boolean {
+  return /^(various(\s+artists)?|unknown(\s+artist)?|no artist)\b/i.test(name.trim());
+}
+
+export function hasNamedArtist(artists: { name: string; anv?: string | null; bridge?: boolean }[]): boolean {
+  return artists.some((artist) => artist.bridge !== true && (artist.anv?.trim() || artist.name).trim().length > 0);
+}
+
+/**
+ * Graph credits win. A pressing's own main artists fill in when this release node has none,
+ * which happens for a repress stored apart from the copy that carries the credit edges.
+ */
+export function artistCredit(
+  artists: { name: string; anv?: string | null; bridge?: boolean }[],
+  compilation: boolean,
+  pressing: { name: string; anv?: string | null }[] = [],
+): string {
+  if (hasNamedArtist(artists)) return releaseArtistLabel(artists, compilation);
+  if (pressing.length > 0) {
+    return releaseArtistLabel(
+      pressing.map((artist) => ({ name: artist.name, anv: artist.anv, bridge: filingPage(artist.name) })),
+      compilation,
+    );
+  }
+  return releaseArtistLabel(artists, compilation);
 }
 
 export function creditSentence(roles: string[], compilation: boolean): string {
-  if (roles.includes("Primary")) return "Primary artist.";
-  if (roles.includes("Remix")) return "Remix.";
-  if (roles.includes("Producer")) return "Producer.";
-  if (compilation || roles.includes("Appears")) return "Appears on compilation.";
-  return "Credited.";
+  if (roles.includes("Primary")) return "Primary artist";
+  if (roles.includes("Remix")) return "Remix";
+  if (roles.includes("Producer")) return "Producer";
+  if (compilation || roles.includes("Appears")) return "Appears on compilation";
+  return "Credited";
 }
 
 function textOf(piece: ReasonInput): string {
-  if (piece.direct) return finish(piece.direct);
+  if (piece.direct) return piece.direct;
   const sentences: string[] = [];
-  if (piece.identity?.includes("alias")) sentences.push(`Alias of ${piece.seedName}.`);
-  if (piece.identity?.includes("member")) sentences.push(`Member of ${piece.seedName}.`);
-  if (piece.identity?.includes("group")) sentences.push(`${piece.seedName} is a member.`);
-  if (piece.sublabel?.relation === "sublabel") sentences.push(`Sublabel of ${piece.sublabel.otherName}.`);
-  if (piece.sublabel?.relation === "parent") sentences.push(`Parent label of ${piece.sublabel.otherName}.`);
+  if (piece.identity?.includes("alias")) sentences.push(`Alias of ${piece.seedName}`);
+  if (piece.identity?.includes("member")) sentences.push(`Member of ${piece.seedName}`);
+  if (piece.identity?.includes("group")) sentences.push(`${piece.seedName} is a member`);
+  if (piece.sublabel?.relation === "sublabel") sentences.push(`Sublabel of ${piece.sublabel.otherName}`);
+  if (piece.sublabel?.relation === "parent") sentences.push(`Parent label of ${piece.sublabel.otherName}`);
   if (piece.sharedArtists && piece.sharedArtists.length > 0) {
     const names = [...piece.sharedArtists]
       .sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name))
@@ -289,30 +346,30 @@ function textOf(piece: ReasonInput): string {
   if (piece.sameArtists && piece.sameArtists.length > 0) sentences.push(sameSentence("artist", piece.sameArtists));
   if (piece.sharedStyles && piece.sharedStyles.length > 0) sentences.push(sameSentence("style", piece.sharedStyles));
   if (piece.sharedReleases && piece.sharedReleases.length > 0) sentences.push(together(piece.sharedReleases));
-  return sentences.join(" ");
+  return sentences.join(" · ");
 }
 
 function countSentence(count: number, singular: string, plural: string, names: string[]): string {
   const shown = names.slice(0, 3);
   const noun = count === 1 ? singular : plural;
-  if (count <= 3) return `${count} ${noun}: ${joinNames(shown)}.`;
-  return `${count} ${noun}, including ${joinNames(shown)}.`;
+  if (count <= 3) return `${count} ${noun}: ${joinNames(shown)}`;
+  return `${count} ${noun}, including ${joinNames(shown)}`;
 }
 
 function sameSentence(kind: "label" | "artist" | "style", names: string[]): string {
   const sorted = [...names].sort((a, b) => a.localeCompare(b));
   const noun = sorted.length === 1 ? kind : `${kind}s`;
   const verb = kind === "label" ? "Same" : "Shared";
-  if (sorted.length <= 3) return `${verb} ${noun}: ${joinNames(sorted)}.`;
-  return `${verb} ${noun}, including ${joinNames(sorted.slice(0, 3))}.`;
+  if (sorted.length <= 3) return `${verb} ${noun}: ${joinNames(sorted)}`;
+  return `${verb} ${noun}, including ${joinNames(sorted.slice(0, 3))}`;
 }
 
 function together(releases: ReleaseBridge[]): string {
   const ordered = [...releases].sort((a, b) => Number(b.remix) - Number(a.remix) || a.title.localeCompare(b.title));
   const first = ordered[0];
   const remix = first.remix ? " (remix)" : "";
-  if (ordered.length === 1) return `Together on "${first.title}"${remix}.`;
-  return `Together on ${ordered.length} releases, including "${first.title}"${remix}.`;
+  if (ordered.length === 1) return `Together on "${first.title}"${remix}`;
+  return `Together on ${ordered.length} releases, including "${first.title}"${remix}`;
 }
 
 function joinNames(names: string[]): string {
@@ -321,6 +378,3 @@ function joinNames(names: string[]): string {
   return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
 }
 
-function finish(sentence: string): string {
-  return sentence.endsWith(".") ? sentence : `${sentence}.`;
-}
