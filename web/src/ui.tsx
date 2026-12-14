@@ -2,9 +2,12 @@ import { ImageGeneration, PRESETS, type ImageGenerationHandle } from "img-fx";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { discogsMentionUrl } from "../../shared/discogsText";
 import { profileLinks, type ProfileLink } from "../../shared/siteLinks";
-import type { AboutMention, AboutRun, AliasRef, Credit, EntityDetail, EntityType, IssuedLabel, ReleaseEdition } from "../../shared/types";
+import type { AboutMention, AboutRun, AliasRef, CatalogRelease, Credit, EntityDetail, EntityType, IssuedLabel, ReleaseEdition } from "../../shared/types";
+import { creditLines, type CreditLine } from "./credits";
 import { EntityPlayButton } from "./EntityPlay";
+import { usePlayer } from "./player";
 import { ReleaseTracks } from "./ReleaseTracks";
+import { useOverflowTitle } from "./tooltip";
 import { SiteIcon } from "./siteIcons";
 import { IMAGE_REVEAL_MS, bitmapOf, bitmapSlow, requestBitmap, subscribeBitmaps } from "./bitmaps";
 import { isImagePending, reportBrokenImage, subscribeImagePending } from "./images";
@@ -33,14 +36,16 @@ export function ScrollList({ count, children }: { count: number; children: React
   );
 }
 
-function useScrollEdges(ref: RefObject<HTMLElement | null>, itemCount: number) {
+function useScrollEdges(ref: RefObject<HTMLElement | null>, itemCount: number, axis: "x" | "y" = "y") {
   const [edges, setEdges] = useState({ above: false, below: false });
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const update = () => {
-      const above = el.scrollTop > 2;
-      const below = el.scrollHeight - el.scrollTop - el.clientHeight > 2;
+      const above = axis === "x" ? el.scrollLeft > 2 : el.scrollTop > 2;
+      const span = axis === "x" ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight;
+      const pos = axis === "x" ? el.scrollLeft : el.scrollTop;
+      const below = span - pos > 2;
       setEdges((current) => (current.above === above && current.below === below ? current : { above, below }));
     };
     update();
@@ -52,7 +57,7 @@ function useScrollEdges(ref: RefObject<HTMLElement | null>, itemCount: number) {
       el.removeEventListener("scroll", update);
       observer.disconnect();
     };
-  }, [ref, itemCount]);
+  }, [ref, itemCount, axis]);
   return edges;
 }
 
@@ -512,11 +517,75 @@ export function Detail({
           {record.tracklist.length > 0 && <ReleaseTracks record={record} onOpen={onOpen} />}
         </div>
       )}
+      <ReleaseCredits key={`credits:${record.editionId ?? record.id}`} record={record} onOpen={onOpen} />
       {otherVersions.length > 0 && (
         <OtherVersions key={`versions:${record.editionId ?? record.id}`} editions={otherVersions} onOpen={onOpen} />
       )}
-      <SiteLinks key={`${record.type}:${record.id}`} urls={record.urls} />
+      {record.type === "artist" || record.type === "label" ? (
+        <DetailLinks
+          key={`links:${record.type}:${record.id}`}
+          urls={record.urls}
+          releases={record.releases ?? []}
+          onOpen={onOpen}
+        />
+      ) : (
+        <SiteLinks key={`${record.type}:${record.id}`} urls={record.urls} />
+      )}
     </article>
+  );
+}
+
+function ReleaseCredits({
+  record,
+  onOpen,
+}: {
+  record: EntityDetail;
+  onOpen: (type: EntityType, id: number) => void;
+}) {
+  const lines = creditLines(record);
+  const [expanded, setExpanded] = useState(false);
+  if (lines.length === 0) return null;
+  return (
+    <footer className="other-versions release-credits">
+      <VersionsToggle
+        label={`${lines.length} ${plural("credit", lines.length)}`}
+        expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+      />
+      {expanded && (
+        <ScrollList count={lines.length}>
+          <ul className="credit-lines">
+            {lines.map((line) => (
+              <CreditRow key={line.key} line={line} onOpen={onOpen} />
+            ))}
+          </ul>
+        </ScrollList>
+      )}
+    </footer>
+  );
+}
+
+function CreditRow({ line, onOpen }: { line: CreditLine; onOpen: (type: EntityType, id: number) => void }) {
+  const entity = line.entity;
+  const name =
+    entity && line.id > 0 ? (
+      <button type="button" className="text-button" onClick={() => onOpen(entity, line.id)}>
+        {line.name}
+      </button>
+    ) : (
+      line.name
+    );
+  return (
+    <li className={line.breakBefore ? "credit-break" : undefined}>
+      {line.role ? (
+        <>
+          {line.role} – {name}
+        </>
+      ) : (
+        name
+      )}
+      {line.note ? ` · ${line.note}` : ""}
+    </li>
   );
 }
 
@@ -530,12 +599,11 @@ function OtherVersions({
   const [expanded, setExpanded] = useState(false);
   return (
     <footer className="other-versions">
-      <button type="button" className="text-button versions-toggle" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-        <span>{`${editions.length} other ${plural("version", editions.length)}`}</span>
-        <svg className="versions-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-          <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </button>
+      <VersionsToggle
+        label={`${editions.length} other ${plural("version", editions.length)}`}
+        expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+      />
       {expanded &&
         editions.map((edition) => (
           <button key={edition.id} type="button" className="text-button edition-line" onClick={() => onOpen("release", edition.id)}>
@@ -543,6 +611,147 @@ function OtherVersions({
           </button>
         ))}
     </footer>
+  );
+}
+
+function VersionsToggle({ label, expanded, onClick }: { label: string; expanded: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="text-button versions-toggle" aria-expanded={expanded} onClick={onClick}>
+      <span>{label}</span>
+      <svg className="versions-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+}
+
+function DetailLinks({
+  urls,
+  releases,
+  onOpen,
+}: {
+  urls: string[];
+  releases: CatalogRelease[];
+  onOpen: (type: EntityType, id: number) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="detail-links">
+      <div className="detail-links-row">
+        <SiteLinkScroll urls={urls} />
+        {releases.length === 0 ? (
+          <p className="catalog-empty">No releases</p>
+        ) : (
+          <VersionsToggle
+            label={`${releases.length} ${plural("release", releases.length)}`}
+            expanded={expanded}
+            onClick={() => setExpanded((open) => !open)}
+          />
+        )}
+      </div>
+      {expanded && releases.length > 0 && (
+        <div className="catalog-releases">
+          <CatalogReleaseList releases={releases} onOpen={onOpen} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CatalogReleaseList({
+  releases,
+  onOpen,
+}: {
+  releases: CatalogRelease[];
+  onOpen: (type: EntityType, id: number) => void;
+}) {
+  const [hotId, setHotId] = useState<number | null>(null);
+  const playingId = usePlayer().session?.anchor ?? null;
+  return (
+    <ScrollList count={releases.length}>
+      <ul className="rows related-rows">
+        {releases.map((release) => {
+          const id = `release:${release.id}`;
+          const showPlay = hotId === release.id || playingId === id;
+          const meta = [release.year, release.styles.slice(0, 3).join(", ")].filter(Boolean).join(" · ");
+          return (
+            <li
+              key={release.id}
+              className={["release", showPlay ? "has-play" : "", hotId === release.id ? "hover" : ""].filter(Boolean).join(" ")}
+              onPointerEnter={() => setHotId(release.id)}
+              onPointerLeave={(event) => {
+                if (staysOnRow(event.currentTarget, event.relatedTarget)) return;
+                setHotId((hot) => (hot === release.id ? null : hot));
+              }}
+              onFocus={() => setHotId(release.id)}
+              onBlur={(event) => {
+                if (staysOnRow(event.currentTarget, event.relatedTarget)) return;
+                setHotId((hot) => (hot === release.id ? null : hot));
+              }}
+            >
+              <button type="button" onClick={() => onOpen("release", release.id)}>
+                <Thumb url={release.thumbUrl} name={release.name} type="release" id={release.id} />
+                <span className="row-copy">
+                  <strong>
+                    <ReleaseName name={release.name} />
+                  </strong>
+                  <small>{release.reason}</small>
+                  {meta && <small className="meta">{meta}</small>}
+                </span>
+              </button>
+              {showPlay && <EntityPlayButton className="row-play" type="release" id={release.id} name={release.name} titled />}
+            </li>
+          );
+        })}
+      </ul>
+    </ScrollList>
+  );
+}
+
+function ReleaseName({ name }: { name: string }) {
+  const tip = useOverflowTitle<HTMLSpanElement>(name);
+  return (
+    <span className="row-name" ref={tip.ref} title={tip.title}>
+      {name}
+    </span>
+  );
+}
+
+function staysOnRow(current: EventTarget, next: EventTarget | null): boolean {
+  return next instanceof Node && current instanceof Node && current.contains(next);
+}
+
+function SiteLinkScroll({ urls }: { urls: string[] }) {
+  const links = profileLinks(urls);
+  const ref = useRef<HTMLUListElement>(null);
+  const { above: before, below: after } = useScrollEdges(ref, links.length, "x");
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      el.scrollLeft += event.deltaY;
+      event.preventDefault();
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [links.length]);
+  if (links.length === 0) return null;
+  return (
+    <div className="site-links site-links-scroll">
+      <ul className="urls urls-scroll" ref={ref}>
+        {links.map((link) => (
+          <li key={link.key}>
+            <a href={link.href} target="_blank" rel="noreferrer" title={linkTitle(link)} aria-label={linkTitle(link)}>
+              <SiteIcon id={link.icon} />
+            </a>
+          </li>
+        ))}
+      </ul>
+      <div className={`urls-fade start${before ? " on" : ""}`} aria-hidden="true" />
+      <div className={`urls-fade end${after ? " on" : ""}`} aria-hidden="true" />
+    </div>
   );
 }
 

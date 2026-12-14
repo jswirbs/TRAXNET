@@ -1,6 +1,7 @@
 import type { Record as NeoRecord } from "neo4j-driver";
 import { asNumber, asString, asStrings, withSession } from "../shared/db.js";
-import type { EntityDetail, EntitySummary, EntityType, ExploreMode, IssuedLabel, RelatedRow, ReleaseEdition, SearchHit, Seed } from "../shared/types.js";
+import { compareReleaseDate } from "../shared/releaseDate.js";
+import type { CatalogRelease, EntityDetail, EntitySummary, EntityType, ExploreMode, IssuedLabel, RelatedRow, ReleaseEdition, SearchHit, Seed } from "../shared/types.js";
 import { aboutFromDiscogs } from "./discogsText.js";
 import { catalog, neoLabel, parseJson } from "./cypher.js";
 import { IDENTITY_CAP } from "../shared/constants.js";
@@ -1015,10 +1016,11 @@ export async function entityDetail(type: EntityType, id: number): Promise<Entity
   const props = node.properties as Record<string, unknown>;
   const profile = asString(props.profile);
   const notes = asString(props.notes);
-  const [aliases, parent, about] = await Promise.all([
+  const [aliases, parent, about, releases] = await Promise.all([
     type === "artist" ? artistAliases(id) : Promise.resolve([]),
     type === "label" ? labelParent(id) : Promise.resolve(null),
     aboutFromDiscogs(profile || notes),
+    catalogReleases(type, id),
   ]);
   return {
     ...detailFrom(type, id, props, about),
@@ -1033,7 +1035,53 @@ export async function entityDetail(type: EntityType, id: number): Promise<Entity
     labels: [],
     editionId: null,
     editions: [],
+    releases,
   };
+}
+
+async function catalogReleases(type: "artist" | "label", id: number): Promise<CatalogRelease[]> {
+  const records = await run(
+    type === "artist"
+      ? `MATCH (seed:Artist {discogsId: $id})-[c:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
+         WITH r, collect(DISTINCT c.role) AS roles
+         OPTIONAL MATCH (e:Edition {discogsId: r.discogsId})
+         RETURN r.discogsId AS id, r.title AS name, r.thumbUrl AS thumbUrl,
+                r.year AS year, e.released AS released, r.styles AS styles,
+                r.compilation AS compilation, roles, null AS catno`
+      : `MATCH (l:Label {discogsId: $id})-[edge:ISSUED]->(r:Release)
+         WITH r, collect(edge.catno)[0] AS catno
+         OPTIONAL MATCH (e:Edition {discogsId: r.discogsId})
+         RETURN r.discogsId AS id, r.title AS name, r.thumbUrl AS thumbUrl,
+                r.year AS year, e.released AS released, r.styles AS styles,
+                false AS compilation, [] AS roles, catno`,
+    { id },
+  );
+  const byId = new Map<number, CatalogRelease & { released: string | null }>();
+  for (const record of records) {
+    const releaseId = num(record, "id");
+    if (releaseId <= 0 || byId.has(releaseId)) continue;
+    const year = numOrNull(record, "year");
+    byId.set(releaseId, {
+      id: releaseId,
+      name: String(record.get("name") ?? ""),
+      thumbUrl: asString(record.get("thumbUrl")),
+      year,
+      styles: asStrings(record.get("styles")),
+      reason:
+        type === "artist"
+          ? creditSentence([...new Set(asStrings(record.get("roles")))], Boolean(record.get("compilation")))
+          : catalogLine(catalogNumber(asString(record.get("catno"))), year),
+      released: asString(record.get("released")),
+    });
+  }
+  return [...byId.values()].sort(compareReleaseDate).map((release) => ({
+    id: release.id,
+    name: release.name,
+    thumbUrl: release.thumbUrl,
+    year: release.year,
+    styles: release.styles,
+    reason: release.reason,
+  }));
 }
 
 async function releaseDetail(id: number): Promise<EntityDetail | null> {
@@ -1080,21 +1128,43 @@ async function unlinkPlaceholders(detail: EntityDetail): Promise<EntityDetail> {
     ...detail.credits.map((credit) => credit.id),
     ...detail.tracklist.flatMap((track) => track.artists.map((artist) => artist.id)),
   ];
-  const [artists, labels] = await Promise.all([
+  const [artists, labels, companies] = await Promise.all([
     placeholderIds("Artist", artistIds),
     placeholderIds("Label", detail.labels.map((label) => label.id)),
+    uncatalogIds("Label", detail.companies.map((company) => company.id)),
   ]);
   const clear = <T extends { id: number }>(item: T, blocked: Set<number>): T =>
     blocked.has(item.id) ? { ...item, id: 0 } : item;
   return {
     ...detail,
     labels: detail.labels.map((label) => clear(label, labels)),
+    companies: detail.companies.map((company) => clear(company, companies)),
     credits: detail.credits.map((credit) => clear(credit, artists)),
     tracklist: detail.tracklist.map((track) => ({
       ...track,
       artists: track.artists.map((artist) => clear(artist, artists)),
     })),
   };
+}
+
+/** Ids that are not a catalog node, including ones with no node at all. */
+async function uncatalogIds(label: "Label", ids: number[]): Promise<Set<number>> {
+  const unique = [...new Set(ids.filter((id) => id > 0))];
+  if (unique.length === 0) return new Set();
+  const records = await run(
+    `UNWIND $ids AS id
+     OPTIONAL MATCH (n:${label} {discogsId: id})
+     WITH id, n
+     WHERE n IS NULL OR NOT (${catalog("n")})
+     RETURN id`,
+    { ids: unique },
+  );
+  const found = new Set<number>();
+  for (const record of records) {
+    const id = asNumber(record.get("id"));
+    if (id != null) found.add(id);
+  }
+  return found;
 }
 
 async function placeholderIds(label: "Artist" | "Label", ids: number[]): Promise<Set<number>> {
@@ -1148,6 +1218,7 @@ function detailFrom(type: EntityType, id: number, props: Record<string, unknown>
     about,
     editionId: null,
     editions: [],
+    releases: [],
   };
 }
 

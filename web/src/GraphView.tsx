@@ -1,5 +1,5 @@
 import { forceCollide, forceRadial } from "d3-force";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ForceGraph2D, { type ForceGraphMethods } from "react-force-graph-2d";
 import { ThinkingOrb } from "thinking-orbs";
 import { api } from "./api";
@@ -18,6 +18,7 @@ import { PATH_SOURCE, usePlayer } from "./player";
 import { NodeContextMenu, placeNodeMenu, type NodeMenuState } from "./nodeMenu";
 import { Popover } from "./Popover";
 import { onOpenGraphSettings } from "./graphSettings";
+import { hitContains, hitParts, type NodeHit } from "./hoverHit";
 import { THEME_MOTION_MS, readLivePalette, useTheme, type ThemePalette } from "./theme";
 
 type DrawNode = GraphNode & { x?: number; y?: number; vx?: number; vy?: number; fx?: number; fy?: number };
@@ -98,8 +99,7 @@ const EMPTY_GRAPH: GraphPayload = { nodes: [], links: [] };
 const PLAY_BUTTON = 22;
 // Graph units. The play button sits this far off the node, matching the label.
 const LABEL_GAP = 4;
-// Hover hit circle, in graph units. Larger than the visible node so the pointer can
-// reach the play button without dropping the node.
+// Graph units. The smallest hit radius, so a tiny node is still easy to point at.
 const NODE_HIT = 12;
 const IMAGES_PREF = "dis-graph-images";
 const IMAGE_DISC = 7;
@@ -110,7 +110,6 @@ const HOVER_MIN_PX = 36;
 const IMAGE_HAIRLINE = 1.25;
 const IMAGE_HALO = 3.5;
 const MORPH_MS = 180;
-const HOVER_CLEAR_MS = 48;
 // A finger held still on a node. Past the slop, the gesture is a drag.
 const HOLD_MENU_MS = 500;
 const HOLD_MENU_SLOP = 10;
@@ -271,12 +270,13 @@ export function GraphView({
   const listedHover = useRef<string | null>(null);
   const highlightReport = useRef(onHighlight);
   highlightReport.current = onHighlight;
-  const hoverLock = useRef(false);
   // Force-graph keeps the last pointer position, so a pointer that has left the frame
   // would otherwise keep the node under that stale point hovered.
   const pointerInside = useRef(false);
   const pointer = useRef({ x: 0, y: 0 });
-  const hoverClear = useRef<number | null>(null);
+  // Set on press. Once the move passes the long-press slop it stays a pan until release.
+  const pointerDrag = useRef<{ x: number; y: number; pan: boolean } | null>(null);
+  const syncHoverRef = useRef<(clientX: number, clientY: number) => void>(() => {});
   const playRef = useRef<HTMLDivElement>(null);
   const expandRef = useRef<HTMLDivElement>(null);
   const openMenuRef = useRef<(node: DrawNode, clientX: number, clientY: number) => void>(() => {});
@@ -664,9 +664,6 @@ export function GraphView({
     subAlpha.current = 0;
     subClock.current = 0;
     setHoverNode(null);
-    return () => {
-      if (hoverClear.current != null) window.clearTimeout(hoverClear.current);
-    };
   }, [data]);
 
   useLayoutEffect(() => {
@@ -703,33 +700,22 @@ export function GraphView({
     return () => cancelAnimationFrame(frame);
   }, [hoverNode, imagesOn]);
 
-  function cancelHoverClear() {
-    if (hoverClear.current != null) window.clearTimeout(hoverClear.current);
-    hoverClear.current = null;
-  }
-
-  function releaseHover() {
-    cancelHoverClear();
-    hoverClear.current = window.setTimeout(() => {
-      hoverClear.current = null;
-      if (hoverLock.current) return;
-      // Force-graph reports a node only when the object under the pointer changes.
-      // A clear queued while the pointer is already on a node would drop that hover
-      // and never get another report to bring it back.
-      if (pointerInside.current) {
-        const landed = nodeUnderPointer(pointer.current.x, pointer.current.y);
-        if (landed) {
-          holdHover(landed);
-          return;
-        }
-      }
-      // The pointer left the canvas. A list row can keep the same highlight going.
-      if (!pointerInside.current && listedHover.current) {
-        pinHighlight(listedHover.current);
-        return;
-      }
-      clearHighlight();
-    }, HOVER_CLEAR_MS);
+  // One hit shape for picking and for the canvas. Hovering a node only adds the
+  // button strips and, for a picture, grows the square. It never removes area,
+  // so the pointer that entered cannot fall outside and start the hover again.
+  function nodeHit(node: DrawNode, zoom: number, hovered: boolean): NodeHit {
+    const safe = Math.max(zoom, 0.01);
+    const now = performance.now();
+    const live = imagesOn ? shapeNow(shapes.current, node.id, now) : 0;
+    const liveLift = imagesOn ? liftNow(shapes.current, node.id, now) : 0;
+    const progress = imagesOn && (hovered || node.id === selectedId) ? 1 : live;
+    const lift = imagesOn && hovered ? 1 : liveLift;
+    return {
+      half: outerHalf(node, imagesOn, progress, lift, safe),
+      square: imagesOn && progress > 0.001,
+      floor: NODE_HIT,
+      buttons: hovered ? { gap: LABEL_GAP, size: PLAY_BUTTON / safe, expand: layoutRef.current !== "path" } : null,
+    };
   }
 
   // Squared screen distance from the pointer to a node, or null when it cannot be placed.
@@ -742,91 +728,83 @@ export function GraphView({
     return dx * dx + dy * dy;
   }
 
-  // The expanded image, its buttons, and the gap between them. A neighbor underneath
-  // that square must not take the pointer while it is still on this region.
-  function coverUnderPointer(clientX: number, clientY: number): DrawNode | null {
-    if (!imagesOn) return null;
-    const id = hoverRef.current;
-    const node = id ? graphStore.current.cache.get(id) : undefined;
+  function pointerOffset(clientX: number, clientY: number, node: DrawNode, origin: DOMRect, zoom: number): { dx: number; dy: number } | null {
     const graph = ref.current;
-    const canvas = frameRef.current?.querySelector("canvas");
-    if (!node || !graph || !canvas) return null;
-    const zoom = Math.max(graph.zoom(), 0.01);
-    const cover = hoverCover(node, zoom, layoutRef.current !== "path");
-    if (!cover) return null;
-    const origin = canvas.getBoundingClientRect();
-    const point = graph.graph2ScreenCoords(node.x ?? 0, node.y ?? 0);
-    const dx = (clientX - origin.left - point.x) / zoom;
-    const dy = (clientY - origin.top - point.y) / zoom;
-    return coversPoint(cover, dx, dy) ? node : null;
+    if (!graph || node.x == null || node.y == null || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return null;
+    const point = graph.graph2ScreenCoords(node.x, node.y);
+    return {
+      dx: (clientX - origin.left - point.x) / zoom,
+      dy: (clientY - origin.top - point.y) / zoom,
+    };
   }
 
-  function pointerHitsNode(clientX: number, clientY: number, node: DrawNode): boolean {
-    if (coverUnderPointer(clientX, clientY)?.id === node.id) return true;
-    const graph = ref.current;
-    const canvas = frameRef.current?.querySelector("canvas");
-    if (!graph || !canvas) return false;
-    const dist = pointerDist(clientX, clientY, node, canvas.getBoundingClientRect());
-    if (dist == null) return false;
-    const reach = hitReach(node, graph.zoom(), imagesOn, shapes.current, hoverRef.current, selectedId);
-    return dist <= reach * reach;
-  }
-
-  // The hovered image wins across its square and the buttons. Otherwise the closest
-  // node whose hit circle contains the pointer, matching the canvas hit test on a tie.
+  // The hovered node wins across its square and its buttons. Otherwise the closest
+  // node whose hit shape contains the pointer.
   function nodeUnderPointer(clientX: number, clientY: number): DrawNode | null {
-    const covered = coverUnderPointer(clientX, clientY);
-    if (covered) return covered;
     const graph = ref.current;
     const canvas = frameRef.current?.querySelector("canvas");
     if (!graph || !canvas) return null;
     const origin = canvas.getBoundingClientRect();
+    const zoom = Math.max(graph.zoom(), 0.01);
+    const hits = (node: DrawNode, hovered: boolean) => {
+      const offset = pointerOffset(clientX, clientY, node, origin, zoom);
+      return offset != null && hitContains(offset.dx, offset.dy, nodeHit(node, zoom, hovered));
+    };
+    const hoverId = hoverRef.current;
+    const owner = hoverId ? graphStore.current.cache.get(hoverId) : undefined;
+    if (owner && hits(owner, true)) return owner;
     let best: DrawNode | null = null;
     let bestDist = Infinity;
-    const zoom = graph.zoom();
     for (const node of graphStore.current.data.nodes) {
+      if (node.id === hoverId) continue;
+      if (!hits(node, false)) continue;
       const dist = pointerDist(clientX, clientY, node, origin);
-      const reach = hitReach(node, zoom, imagesOn, shapes.current, hoverRef.current, selectedId);
-      if (dist == null || dist > reach * reach || dist >= bestDist) continue;
+      if (dist == null || dist >= bestDist) continue;
       best = node;
       bestDist = dist;
     }
     return best;
   }
 
-  function holdChrome() {
-    hoverLock.current = true;
-    cancelHoverClear();
+  function chromeUnderPointer(): boolean {
+    const over = (node: HTMLElement | null) => Boolean(node?.isConnected && node.matches(":hover"));
+    return over(playRef.current) || over(expandRef.current);
   }
 
-  function leaveChrome(event: ReactPointerEvent) {
-    hoverLock.current = false;
-    const ontoGraph = event.relatedTarget instanceof Node && frameRef.current?.contains(event.relatedTarget);
-    if (!ontoGraph) {
-      const node = hoverNode;
-      if (node && pointerHitsNode(event.clientX, event.clientY, node)) {
-        cancelHoverClear();
+  function syncHover(clientX: number, clientY: number) {
+    const drag = pointerDrag.current;
+    if (drag) {
+      if (!drag.pan) {
+        const dx = clientX - drag.x;
+        const dy = clientY - drag.y;
+        if (dx * dx + dy * dy > HOLD_MENU_SLOP * HOLD_MENU_SLOP) drag.pan = true;
+      }
+      // A pan stays clear until the button comes up, even if the pointer drifts back.
+      if (drag.pan) {
+        clearHighlight();
         return;
       }
-      releaseHover();
+    }
+    if (!pointerInside.current) {
+      const listed = listedHover.current;
+      if (listed) pinHighlight(listed);
+      else clearHighlight();
       return;
     }
-    // The leave point can sit just outside a hit circle, or still inside the
-    // node that owns this button, while the pointer is traveling onto another
-    // node. Force-graph reports hover from its own animation frame, and only
-    // when the node under the pointer changes. Retarget after this move lands,
-    // or a clear queued here drops the node the graph just reported and will
-    // not report again.
-    requestAnimationFrame(() => {
-      if (hoverLock.current) return;
-      const landed = nodeUnderPointer(pointer.current.x, pointer.current.y);
-      if (landed) {
-        holdHover(landed);
+    // The button elements are the strips' screen rects. A pointer on one of them
+    // keeps that node even when the rect math and the element disagree by a pixel.
+    if (chromeUnderPointer()) {
+      const owner = hoverRef.current ? graphStore.current.cache.get(hoverRef.current) : undefined;
+      if (owner) {
+        holdHover(owner);
         return;
       }
-      releaseHover();
-    });
+    }
+    const landed = nodeUnderPointer(clientX, clientY);
+    if (landed) holdHover(landed);
+    else clearHighlight();
   }
+  syncHoverRef.current = syncHover;
 
   async function expandNode(node: DrawNode) {
     if (!payload || !shown || expandingRef.current || !onGrowth) return;
@@ -852,7 +830,6 @@ export function GraphView({
   }
 
   function holdHover(node: DrawNode) {
-    cancelHoverClear();
     const same = hoverRef.current === node.id;
     hoverRef.current = node.id;
     setHoverNode((current) => (current?.id === node.id ? current : node));
@@ -865,7 +842,6 @@ export function GraphView({
 
   // Same neighbor fade as a hovered node, without the play button that follows the pointer.
   function pinHighlight(id: string) {
-    cancelHoverClear();
     const same = hoverRef.current === id;
     hoverRef.current = id;
     setHoverNode(null);
@@ -878,7 +854,6 @@ export function GraphView({
   }
 
   function clearHighlight() {
-    cancelHoverClear();
     if (hoverRef.current == null) {
       setHoverNode(null);
       return;
@@ -893,16 +868,9 @@ export function GraphView({
 
   useEffect(() => {
     if (layoutRef.current === "path") return;
-    const listed = listedHover.current;
-    if (pointerInside.current) {
-      if (listed) return;
-      const landed = nodeUnderPointer(pointer.current.x, pointer.current.y);
-      if (landed) holdHover(landed);
-      else clearHighlight();
-      return;
-    }
-    if (listed) pinHighlight(listed);
-    else clearHighlight();
+    // A list hover that arrives while the pointer is on the graph must not steal the node.
+    if (pointerInside.current && listedHover.current) return;
+    syncHoverRef.current(pointer.current.x, pointer.current.y);
   }, [highlightId]);
 
   useEffect(() => {
@@ -919,36 +887,32 @@ export function GraphView({
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame) return;
-    const leaveGraph = () => {
-      hoverLock.current = false;
-      releaseHover();
+    const insideTarget = (target: EventTarget | null) =>
+      target instanceof Node &&
+      (frame.contains(target) || !!playRef.current?.contains(target) || !!expandRef.current?.contains(target));
+    const follow = (event: PointerEvent) => {
+      pointer.current = { x: event.clientX, y: event.clientY };
+      if (event.type === "pointerdown") pointerDrag.current = { x: event.clientX, y: event.clientY, pan: false };
+      if (event.type === "pointerup" || event.type === "pointercancel") pointerDrag.current = null;
+      pointerInside.current = insideTarget(event.target);
+      syncHoverRef.current(event.clientX, event.clientY);
     };
     const leave = (event: PointerEvent) => {
-      if (event.relatedTarget instanceof Node && frame.contains(event.relatedTarget)) return;
-      leaveGraph();
-    };
-    // A pointer event outside the frame means the node is no longer hovered, including when the
-    // pointer jumps away without a move across the canvas.
-    const away = (event: PointerEvent) => {
-      pointer.current = { x: event.clientX, y: event.clientY };
-      const target = event.target;
-      if (
-        target instanceof Node &&
-        (frame.contains(target) || playRef.current?.contains(target) || expandRef.current?.contains(target))
-      ) {
-        pointerInside.current = true;
-        return;
-      }
+      if (insideTarget(event.relatedTarget)) return;
       pointerInside.current = false;
-      leaveGraph();
+      syncHoverRef.current(pointer.current.x, pointer.current.y);
     };
     frame.addEventListener("pointerleave", leave);
-    window.addEventListener("pointermove", away, true);
-    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("pointermove", follow, true);
+    window.addEventListener("pointerdown", follow, true);
+    window.addEventListener("pointerup", follow, true);
+    window.addEventListener("pointercancel", follow, true);
     return () => {
       frame.removeEventListener("pointerleave", leave);
-      window.removeEventListener("pointermove", away, true);
-      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("pointermove", follow, true);
+      window.removeEventListener("pointerdown", follow, true);
+      window.removeEventListener("pointerup", follow, true);
+      window.removeEventListener("pointercancel", follow, true);
     };
   }, []);
 
@@ -1242,17 +1206,10 @@ export function GraphView({
               const drawn = nodeUnderPointer(event.clientX, event.clientY) ?? (node as DrawNode);
               openNodeMenu(drawn, event.clientX, event.clientY);
             }}
-            onNodeHover={(node) => {
-              if (!pointerInside.current) return;
-              // The canvas hit test paints later nodes on top, so a circle under the
-              // expanded square can win the pixel. Keep the node that owns that square.
-              const covered = coverUnderPointer(pointer.current.x, pointer.current.y);
-              if (covered) {
-                holdHover(covered);
-                return;
-              }
-              if (node) holdHover(node as DrawNode);
-              else releaseHover();
+            onNodeHover={() => {
+              // The shadow canvas is throttled and only reports a change. The pointer
+              // position is what decides hover; this just notices a node sliding away.
+              syncHover(pointer.current.x, pointer.current.y);
             }}
             onBackgroundRightClick={closeMenu}
             onRenderFramePre={prepareLabels}
@@ -1263,44 +1220,20 @@ export function GraphView({
               const x = drawn.x ?? 0;
               const y = drawn.y ?? 0;
               const scaleSafe = Math.max(scale, 0.01);
-              const live = imagesOn ? shapeNow(shapes.current, drawn.id, performance.now()) : 0;
-              const liveLift = imagesOn ? liftNow(shapes.current, drawn.id, performance.now()) : 0;
               const hovered = drawn.id === hoverRef.current;
-              const progress = imagesOn && (hovered || drawn.id === selectedId) ? 1 : live;
-              const lift = imagesOn && hovered ? 1 : liveLift;
-              const radius = outerHalf(drawn, imagesOn, progress, lift, scaleSafe);
-              const hit = Math.max(NODE_HIT, progress > 0.001 ? radius * Math.SQRT2 : radius);
-              const button = PLAY_BUTTON / scaleSafe;
               const ownerId = hoverRef.current;
-              const owner = imagesOn && ownerId && !hovered ? graphStore.current.cache.get(ownerId) : undefined;
-              const ownerCover = owner ? hoverCover(owner, scaleSafe, layout !== "path") : null;
+              const owner = ownerId && ownerId !== drawn.id ? graphStore.current.cache.get(ownerId) : undefined;
               context.save();
-              // Drop this node's hit pixels where the expanded image, its buttons, and
-              // the gap between them already own the pointer.
-              if (ownerCover) {
+              // Drop this node's hit pixels where the hovered node, including its buttons, already owns the pointer.
+              if (owner && owner.x != null && owner.y != null && Number.isFinite(owner.x) && Number.isFinite(owner.y)) {
                 context.beginPath();
                 context.rect(-1e6, -1e6, 2e6, 2e6);
-                traceCover(context, ownerCover);
+                traceHit(context, owner.x, owner.y, nodeHit(owner, scaleSafe, true), false);
                 context.clip("evenodd");
               }
               context.fillStyle = color;
               context.beginPath();
-              if (imagesOn && hovered) {
-                const cover = hoverCover(drawn, scaleSafe, layout !== "path");
-                if (cover) traceCover(context, cover);
-                else context.arc(x, y, hit, 0, Math.PI * 2);
-              } else {
-                context.arc(x, y, hit, 0, Math.PI * 2);
-                // A bridge to the play button, which sits just left of the circle. The button
-                // itself is HTML, so the hit area only has to meet its right edge.
-                const edge = radius + LABEL_GAP;
-                if (edge > hit) context.rect(x - edge, y - button / 2, edge - hit, button);
-                // A bridge down to the expand button, which sits just below the circle.
-                if (layout !== "path") {
-                  const below = edge + button;
-                  if (below > hit) context.rect(x - button / 2, y + hit, button, below - hit);
-                }
-              }
+              traceHit(context, x, y, nodeHit(drawn, scaleSafe, hovered), true);
               context.fill();
               context.restore();
             }}
@@ -1311,14 +1244,12 @@ export function GraphView({
             className="graph-play"
             ref={playRef}
             style={{ visibility: "hidden" }}
-            onPointerEnter={holdChrome}
-            onPointerLeave={leaveChrome}
           >
             <EntityPlayButton key={hoverNode.id} type={hoverNode.entityType} id={hoverNode.discogsId} name={hoverNode.name} titled />
           </div>
         )}
         {hoverNode && ready && !loading && layout !== "path" && (
-          <div className="graph-expand" ref={expandRef} style={{ visibility: "hidden" }} onPointerEnter={holdChrome} onPointerLeave={leaveChrome}>
+          <div className="graph-expand" ref={expandRef} style={{ visibility: "hidden" }}>
             <button
               type="button"
               className="play-toggle"
@@ -2865,52 +2796,16 @@ function graphImageNodes(
   return fetch;
 }
 
-type HoverCover = {
-  x: number;
-  y: number;
-  half: number;
-  gap: number;
-  button: number;
-  expand: boolean;
-};
-
-function hoverCover(node: DrawNode, scale: number, expand: boolean): HoverCover | null {
-  if (node.x == null || node.y == null || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return null;
-  const safe = Math.max(scale, 0.01);
-  return {
-    x: node.x,
-    y: node.y,
-    half: outerHalf(node, true, 1, 1, safe),
-    gap: LABEL_GAP,
-    button: PLAY_BUTTON / safe,
-    expand,
-  };
-}
-
-function coversPoint(cover: HoverCover, dx: number, dy: number): boolean {
-  const { half, gap, button, expand } = cover;
-  if (Math.abs(dx) <= half && Math.abs(dy) <= half) return true;
-  const beside = dx <= -half && dx >= -half - gap - button && Math.abs(dy) <= button / 2;
-  const below = expand && dy >= half && dy <= half + gap + button && Math.abs(dx) <= button / 2;
-  return beside || below;
-}
-
-function traceCover(context: CanvasRenderingContext2D, cover: HoverCover) {
-  const { x, y, half, gap, button, expand } = cover;
-  context.rect(x - half, y - half, half * 2, half * 2);
-  context.rect(x - half - gap - button, y - button / 2, gap + button, button);
-  if (expand) context.rect(x - button / 2, y + half, button, gap + button);
-}
-
-function hitReach(node: DrawNode, zoom: number, images: boolean, shapes: Map<string, Shape>, hoverId: string | null, selectedId: string | null): number {
-  const live = images ? shapeNow(shapes, node.id, performance.now()) : 0;
-  const liveLift = images ? liftNow(shapes, node.id, performance.now()) : 0;
-  const hovered = node.id === hoverId;
-  const progress = images && (hovered || node.id === selectedId) ? 1 : live;
-  const lift = images && hovered ? 1 : liveLift;
-  const half = outerHalf(node, images, progress, lift, zoom);
-  const cover = progress > 0.001 ? half * Math.SQRT2 : half;
-  return Math.max(NODE_HIT, cover) * zoom;
+function traceHit(context: CanvasRenderingContext2D, x: number, y: number, hit: NodeHit, floor: boolean) {
+  for (const part of hitParts(hit, floor)) {
+    if (part.kind === "circle") {
+      // arc() joins the current point. A fresh subpath keeps the disc from bridging the square.
+      context.moveTo(x + part.r, y);
+      context.arc(x, y, part.r, 0, Math.PI * 2);
+    } else {
+      context.rect(x + part.x, y + part.y, part.w, part.h);
+    }
+  }
 }
 
 function traceShape(context: CanvasRenderingContext2D, x: number, y: number, half: number, progress: number) {
@@ -3031,6 +2926,10 @@ function drawRevealingImage(
   }
   if (any) {
     context.clip();
+    // Opened cells show the settled plate, then the picture. The margin around a
+    // fitted picture clears with the same cells as the picture itself.
+    context.fillStyle = "#ffffff";
+    context.fillRect(left, top, half * 2, half * 2);
     drawFittedImage(context, image, x, y, half * 2, progress);
   }
   context.restore();

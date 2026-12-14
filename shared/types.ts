@@ -191,6 +191,17 @@ export type ReleaseEdition = {
   main: boolean;
 };
 
+/** One release in an artist or label discography. */
+export type CatalogRelease = {
+  id: number;
+  name: string;
+  thumbUrl: string | null;
+  year: number | null;
+  styles: string[];
+  /** Credit or catalog line, the same sentence a connections row uses. */
+  reason: string;
+};
+
 export type EntityDetail = {
   type: EntityType;
   id: number;
@@ -228,6 +239,8 @@ export type EntityDetail = {
   /** Pressing shown in the panel. For a release this is the Discogs release id, which matches `id` for the main pressing. */
   editionId: number | null;
   editions: ReleaseEdition[];
+  /** Artist discography or label catalog, most recent first. Empty for a release. */
+  releases: CatalogRelease[];
 };
 
 export type ImageResult = {
