@@ -296,36 +296,37 @@ async function walk(
 }
 
 async function similarLabels(id: number, seedName: string, excludedArtistIds: number[] = []): Promise<Hit[]> {
-  const shared = await run(
-    `MATCH (seed:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[c:PRIMARY_ON|APPEARS_ON]-(a:Artist)
-     WHERE ${catalog("a")} AND NOT a.discogsId IN $excludedArtistIds
-     WITH seed, a, count(DISTINCT CASE WHEN c:PRIMARY_ON THEN r END) AS primaryHere
-     WITH seed, a, primaryHere > 0 AS seedPrimary
-     MATCH (a)-[c2:PRIMARY_ON|APPEARS_ON]->(r2:Release)<-[:ISSUED]-(other:Label)
-     WHERE other <> seed AND ${catalog("other")}
-     WITH other, a, seedPrimary,
-          count(DISTINCT CASE WHEN c2:PRIMARY_ON THEN r2 END) AS primaryThere
-     WITH other, a,
-          CASE WHEN seedPrimary AND primaryThere > 0
-            THEN 1.0 / log(2.0 + toFloat(coalesce(a.labelCount, 0)))
-            ELSE 0.25 / log(2.0 + toFloat(coalesce(a.labelCount, 0)))
-          END AS weight
-     RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
-            collect({id: a.discogsId, name: a.name, weight: weight}) AS bridges,
-            sum(weight) AS score
-     ORDER BY score DESC
-     LIMIT 40`,
-    { id, excludedArtistIds },
-  );
-  const family = await run(
-    `MATCH (seed:Label {discogsId: $id})
-     MATCH (other:Label)
-     WHERE ${catalog("other")}
-       AND ((other)-[:SUBLABEL_OF]->(seed) OR (seed)-[:SUBLABEL_OF]->(other))
-     RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
-            CASE WHEN (other)-[:SUBLABEL_OF]->(seed) THEN 'sublabel' ELSE 'parent' END AS relation`,
-    { id },
-  );
+  // The family walk has to start at the seed. Matching every label and then filtering scans the whole label set.
+  const [shared, family] = await Promise.all([
+    run(
+      `MATCH (seed:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[c:PRIMARY_ON|APPEARS_ON]-(a:Artist)
+       WHERE ${catalog("a")} AND NOT a.discogsId IN $excludedArtistIds
+       WITH seed, a, count(DISTINCT CASE WHEN c:PRIMARY_ON THEN r END) AS primaryHere
+       WITH seed, a, primaryHere > 0 AS seedPrimary
+       MATCH (a)-[c2:PRIMARY_ON|APPEARS_ON]->(r2:Release)<-[:ISSUED]-(other:Label)
+       WHERE other <> seed AND ${catalog("other")}
+       WITH other, a, seedPrimary,
+            count(DISTINCT CASE WHEN c2:PRIMARY_ON THEN r2 END) AS primaryThere
+       WITH other, a,
+            CASE WHEN seedPrimary AND primaryThere > 0
+              THEN 1.0 / log(2.0 + toFloat(coalesce(a.labelCount, 0)))
+              ELSE 0.25 / log(2.0 + toFloat(coalesce(a.labelCount, 0)))
+            END AS weight
+       RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
+              collect({id: a.discogsId, name: a.name, weight: weight}) AS bridges,
+              sum(weight) AS score
+       ORDER BY score DESC
+       LIMIT 40`,
+      { id, excludedArtistIds },
+    ),
+    run(
+      `MATCH (seed:Label {discogsId: $id})-[rel:SUBLABEL_OF]-(other:Label)
+       WHERE ${catalog("other")}
+       RETURN DISTINCT other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
+              CASE WHEN startNode(rel) = other THEN 'sublabel' ELSE 'parent' END AS relation`,
+      { id },
+    ),
+  ]);
 
   const hits = new Map<number, Hit>();
   for (const record of shared) {
@@ -366,43 +367,45 @@ async function similarLabels(id: number, seedName: string, excludedArtistIds: nu
 }
 
 async function similarArtists(id: number, seedName: string, excludedLabelIds: number[] = []): Promise<Hit[]> {
-  const labels = await run(
-    `MATCH (seed:Artist {discogsId: $id})-[c:PRIMARY_ON|APPEARS_ON]->(r:Release)<-[:ISSUED]-(l:Label)
-     WHERE ${catalog("l")} AND NOT l.discogsId IN $excludedLabelIds
-     WITH seed, l, count(DISTINCT CASE WHEN c:PRIMARY_ON THEN r END) AS seedPrimary
-     WITH seed, l, seedPrimary > 0 AS seedHasPrimary
-     MATCH (other:Artist)-[c2:PRIMARY_ON|APPEARS_ON]->(r2:Release)<-[:ISSUED]-(l)
-     WHERE other <> seed AND ${catalog("other")}
-     WITH other, l, seedHasPrimary,
-          count(DISTINCT CASE WHEN c2:PRIMARY_ON THEN r2 END) AS otherPrimary,
-          count(DISTINCT r2) AS masters
-     WITH other, l,
-          CASE WHEN seedHasPrimary AND otherPrimary > 0 THEN 1.0 ELSE 0.25 END AS points,
-          masters
-     RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
-            collect({id: l.discogsId, name: l.name, weight: masters}) AS bridges,
-            sum(points) AS score,
-            sum(CASE WHEN points >= 1.0 THEN 1 ELSE 0 END) AS primaryLabels,
-            sum(CASE WHEN points < 1.0 THEN 1 ELSE 0 END) AS appearLabels
-     ORDER BY score DESC
-     LIMIT 80`,
-    { id, excludedLabelIds },
-  );
-  const sharedReleases = await run(
-    `MATCH (seed:Artist {discogsId: $id})-[c:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)<-[c2:PRIMARY_ON|APPEARS_ON|REMIXED]-(other:Artist)
-     WHERE other <> seed AND ${catalog("other")}
-     WITH other, r,
-          max(CASE WHEN (c:REMIXED AND c.role = 'Remix') OR (c2:REMIXED AND c2.role = 'Remix') THEN 1 ELSE 0 END) AS remix
-     OPTIONAL MATCH (l:Label)-[:ISSUED]->(r)
-     WHERE ${catalog("l")}
-     WITH other, r, remix, collect(DISTINCT l.discogsId) AS labelIds
-     WITH other, collect({id: r.discogsId, title: r.title, remix: remix = 1, year: r.year, labelIds: labelIds}) AS releases
-     RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
-            releases, toFloat(size(releases)) * 2.0 AS score
-     ORDER BY score DESC
-     LIMIT 80`,
-    { id },
-  );
+  const [labels, sharedReleases] = await Promise.all([
+    run(
+      `MATCH (seed:Artist {discogsId: $id})-[c:PRIMARY_ON|APPEARS_ON]->(r:Release)<-[:ISSUED]-(l:Label)
+       WHERE ${catalog("l")} AND NOT l.discogsId IN $excludedLabelIds
+       WITH seed, l, count(DISTINCT CASE WHEN c:PRIMARY_ON THEN r END) AS seedPrimary
+       WITH seed, l, seedPrimary > 0 AS seedHasPrimary
+       MATCH (other:Artist)-[c2:PRIMARY_ON|APPEARS_ON]->(r2:Release)<-[:ISSUED]-(l)
+       WHERE other <> seed AND ${catalog("other")}
+       WITH other, l, seedHasPrimary,
+            count(DISTINCT CASE WHEN c2:PRIMARY_ON THEN r2 END) AS otherPrimary,
+            count(DISTINCT r2) AS masters
+       WITH other, l,
+            CASE WHEN seedHasPrimary AND otherPrimary > 0 THEN 1.0 ELSE 0.25 END AS points,
+            masters
+       RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
+              collect({id: l.discogsId, name: l.name, weight: masters}) AS bridges,
+              sum(points) AS score,
+              sum(CASE WHEN points >= 1.0 THEN 1 ELSE 0 END) AS primaryLabels,
+              sum(CASE WHEN points < 1.0 THEN 1 ELSE 0 END) AS appearLabels
+       ORDER BY score DESC
+       LIMIT 80`,
+      { id, excludedLabelIds },
+    ),
+    run(
+      `MATCH (seed:Artist {discogsId: $id})-[c:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)<-[c2:PRIMARY_ON|APPEARS_ON|REMIXED]-(other:Artist)
+       WHERE other <> seed AND ${catalog("other")}
+       WITH other, r,
+            max(CASE WHEN (c:REMIXED AND c.role = 'Remix') OR (c2:REMIXED AND c2.role = 'Remix') THEN 1 ELSE 0 END) AS remix
+       OPTIONAL MATCH (l:Label)-[:ISSUED]->(r)
+       WHERE ${catalog("l")}
+       WITH other, r, remix, collect(DISTINCT l.discogsId) AS labelIds
+       WITH other, collect({id: r.discogsId, title: r.title, remix: remix = 1, year: r.year, labelIds: labelIds}) AS releases
+       RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
+              releases, toFloat(size(releases)) * 2.0 AS score
+       ORDER BY score DESC
+       LIMIT 80`,
+      { id },
+    ),
+  ]);
 
   const hits = new Map<number, Hit>();
   for (const record of labels) {
@@ -702,13 +705,14 @@ async function releasesTiedToLabel(id: number, seedName: string): Promise<Hit[]>
   const records = await run(
     `MATCH (l:Label {discogsId: $id})-[edge:ISSUED]->(r:Release)
      WITH r, collect(edge.catno)[0] AS catno
+     ORDER BY coalesce(r.year, 0) DESC, r.discogsId
+     LIMIT 200
      OPTIONAL MATCH (credited:Artist)-[credit:PRIMARY_ON]->(r)
      WITH r, catno, collect({id: credited.discogsId, name: credited.name, anv: credit.anv, bridge: coalesce(credited.bridge, false)}) AS artists
      RETURN r.discogsId AS id, r.title AS name, r.thumbUrl AS thumbUrl,
             r.year AS year, r.country AS country, r.genres AS genres, r.styles AS styles,
             r.compilation AS compilation, catno, artists
-     ORDER BY coalesce(r.year, 0) DESC, r.discogsId
-     LIMIT 200`,
+     ORDER BY coalesce(r.year, 0) DESC, r.discogsId`,
     { id },
   );
   const labels = await artistLabels(records);
@@ -1036,14 +1040,18 @@ async function artistsOnLabel(id: number, seedName: string, limit?: number): Pro
 }
 
 async function releasesOnLabel(id: number, seedName: string, limit?: number): Promise<Hit[]> {
+  const order = "ORDER BY coalesce(r.year, 0) DESC, r.discogsId";
+  const page = limitTail(limit, order);
   const records = await run(
     `MATCH (l:Label {discogsId: $id})-[edge:ISSUED]->(r:Release)
      WITH r, collect(edge.catno)[0] AS catno
+     ${page}
      OPTIONAL MATCH (credited:Artist)-[credit:PRIMARY_ON]->(r)
      WITH r, catno, collect({id: credited.discogsId, name: credited.name, anv: credit.anv, bridge: coalesce(credited.bridge, false)}) AS artists
      RETURN r.discogsId AS id, r.title AS name, r.thumbUrl AS thumbUrl,
             r.year AS year, r.country AS country, r.genres AS genres, r.styles AS styles,
-            r.compilation AS compilation, catno, artists${limitTail(limit, "ORDER BY coalesce(r.year, 0) DESC, r.discogsId")}`,
+            r.compilation AS compilation, catno, artists
+     ${page === "" ? "" : order}`,
     { id },
   );
   const labels = await artistLabels(records);
@@ -1440,10 +1448,8 @@ async function artistAliasHits(id: number, seedName: string): Promise<Hit[]> {
     `MATCH (seed:Artist {discogsId: $id})-[:ALIAS_OF]-(alias:Artist)
      WHERE alias <> seed AND ${catalog("alias")}
      WITH DISTINCT alias
-     OPTIONAL MATCH (alias)-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
-     WITH alias, count(DISTINCT r) AS releases
      RETURN alias.discogsId AS id, alias.name AS name, alias.thumbUrl AS thumbUrl
-     ORDER BY releases DESC, alias.name
+     ORDER BY coalesce(alias.releaseCount, 0) DESC, alias.name
      LIMIT ${IDENTITY_CAP}`,
     { id },
   );
@@ -1466,10 +1472,8 @@ async function artistMemberHits(id: number, seedName: string): Promise<Hit[]> {
      WITH other,
           max(CASE WHEN startNode(rel) = other THEN 1 ELSE 0 END) AS memberOfSeed,
           max(CASE WHEN startNode(rel) = seed THEN 1 ELSE 0 END) AS seedIsMember
-     OPTIONAL MATCH (other)-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
-     WITH other, memberOfSeed, seedIsMember, count(DISTINCT r) AS releases
      RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl, memberOfSeed, seedIsMember
-     ORDER BY releases DESC, other.name
+     ORDER BY coalesce(other.releaseCount, 0) DESC, other.name
      LIMIT ${IDENTITY_CAP}`,
     { id },
   );
@@ -1772,9 +1776,30 @@ function toLucene(q: string): string {
     .join(" ");
 }
 
-async function run(query: string, params: Record<string, unknown> = {}): Promise<NeoRecord[]> {
-  return withSession(async (session) => {
-    const result = await session.run(query, params);
-    return result.records;
+const inflightReads = new Map<string, Promise<NeoRecord[]>>();
+
+/** Concurrent identical reads share one query. The list and the graph ask for the same neighborhood together. */
+function shareRead(key: string, load: () => Promise<NeoRecord[]>): Promise<NeoRecord[]> {
+  const existing = inflightReads.get(key);
+  if (existing) return existing;
+  let resolve!: (rows: NeoRecord[]) => void;
+  let reject!: (error: unknown) => void;
+  const pending = new Promise<NeoRecord[]>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
+  inflightReads.set(key, pending);
+  load().then(resolve, reject).finally(() => {
+    if (inflightReads.get(key) === pending) inflightReads.delete(key);
+  });
+  return pending;
+}
+
+async function run(query: string, params: Record<string, unknown> = {}): Promise<NeoRecord[]> {
+  return shareRead(`${query}\0${JSON.stringify(params)}`, () =>
+    withSession(async (session) => {
+      const result = await session.run(query, params);
+      return result.records;
+    }),
+  );
 }

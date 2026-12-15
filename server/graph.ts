@@ -501,10 +501,8 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
         `MATCH (seed:Artist {discogsId: $id})-[:ALIAS_OF]-(alias:Artist)
          WHERE alias <> seed AND ${listed("alias")}
          WITH DISTINCT alias
-         OPTIONAL MATCH (alias)-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
-         WITH alias, count(DISTINCT r) AS releases
          RETURN alias.discogsId AS id, alias.name AS name
-         ORDER BY releases DESC, alias.name
+         ORDER BY coalesce(alias.releaseCount, 0) DESC, alias.name
          LIMIT ${IDENTITY_CAP}`,
         { id: seed.id },
       ), "artist");
@@ -512,10 +510,8 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
         `MATCH (seed:Artist {discogsId: $id})-[:MEMBER_OF]-(member:Artist)
          WHERE member <> seed AND ${listed("member")}
          WITH DISTINCT member
-         OPTIONAL MATCH (member)-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
-         WITH member, count(DISTINCT r) AS releases
          RETURN member.discogsId AS id, member.name AS name
-         ORDER BY releases DESC, member.name
+         ORDER BY coalesce(member.releaseCount, 0) DESC, member.name
          LIMIT ${IDENTITY_CAP}`,
         { id: seed.id },
       ), "artist");
