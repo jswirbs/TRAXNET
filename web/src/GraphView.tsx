@@ -217,11 +217,13 @@ export function GraphView({
     active: false,
     edgeOn: false,
     glowOn: false,
+    rebase: false,
     breathOrigin: 0,
     driftOrigin: 0,
     travelOrigin: 0,
     last: 0,
   });
+  const nodeGlows = useRef(new Map<string, NodeGlow>());
   const motionKey = useRef("");
   const closeSettings = useCallback(() => setOpen(false), []);
   const shapes = useRef(new Map<string, Shape>());
@@ -566,7 +568,7 @@ export function GraphView({
         setPicturing(picturingNow);
       }
       labelIds.current = activeLayout === "path" ? null : chooseLabels(data.nodes, data.links, highlight, selectedId, scale, context, imagesOn);
-      stepAura(aura.current, performance.now());
+      stepAura(aura.current, performance.now(), nodeGlows.current, nowPlaying.current.nodes);
       const glowMoving = auraBusy(aura.current);
       if (glowMoving !== auraMovingRef.current) {
         auraMovingRef.current = glowMoving;
@@ -581,7 +583,7 @@ export function GraphView({
   );
 
   const paintNode = useCallback(
-    (node: DrawNode, context: CanvasRenderingContext2D, scale: number) => {
+    (node: DrawNode, context: CanvasRenderingContext2D, scale: number, overlay = false) => {
       const alpha = nodeAlpha.current.get(node.id) ?? 1;
       const hovered = activeLayout !== "path" && hoverRef.current === node.id;
       const now = performance.now();
@@ -610,7 +612,30 @@ export function GraphView({
       } else if (imagesOn && !knownMiss && isImagePending(node.entityType, node.discogsId)) {
         waiting = true;
       }
-      drawNode(node, context, scale, node.id === selectedId, hovered, alpha, nowPlaying.current.nodes.has(node.id), aura.current, paletteRef.current, imagesOn, progress, lift, bitmap, waiting, reveal, now);
+      const playing = nowPlaying.current.nodes.has(node.id);
+      // The hovered node is painted again above labels. A second glow stacks on the
+      // first, so the blur looks bigger and snaps down when that redraw stops.
+      const frontId = hoverRef.current ?? (subAlpha.current > 0.02 ? subNodeId.current : null);
+      const showAura = playing && (overlay || frontId !== node.id);
+      drawNode(
+        node,
+        context,
+        scale,
+        node.id === selectedId,
+        hovered,
+        alpha,
+        showAura,
+        aura.current,
+        phaseOf(nodeGlows.current.get(node.id), aura.current, now),
+        paletteRef.current,
+        imagesOn,
+        progress,
+        lift,
+        bitmap,
+        waiting,
+        reveal,
+        now,
+      );
     },
     [activeLayout, imagesOn, selectedId],
   );
@@ -640,7 +665,7 @@ export function GraphView({
         drawLabel(node, context, scale, nodeAlpha.current.get(node.id) ?? 1, 0, palette.fg, palette.bg, outerHalf(node, imagesOn, progress, lift, scale));
       }
       if (front) {
-        paintNode(front, context, scale);
+        paintNode(front, context, scale, true);
         const now = performance.now();
         const progress = imagesOn ? shapeNow(shapes.current, front.id, now) : 0;
         const lift = liftNow(shapes.current, front.id, now);
@@ -2344,10 +2369,25 @@ type Aura = {
   active: boolean;
   edgeOn: boolean;
   glowOn: boolean;
+  /** Resume should continue the eased breath instead of jumping back onto the clock. */
+  rebase: boolean;
   breathOrigin: number;
   driftOrigin: number;
   travelOrigin: number;
   last: number;
+};
+
+type NodeGlow = {
+  breathOrigin: number;
+  driftOrigin: number;
+  veil: number;
+};
+
+type NodePhase = {
+  breath: number;
+  drift: number;
+  veil: number;
+  origin: number;
 };
 
 function alignPhase(value: number, now: number, period: number): number {
@@ -2361,6 +2401,7 @@ function setAuraIntent(aura: Aura, active: boolean, running: boolean, edgeOn: bo
     aura.breathOrigin = alignPhase(aura.breath, now, BREATH_MS);
     aura.driftOrigin = alignPhase(aura.drift, now, BREATH_MS * 1.7);
     aura.travelOrigin = now - aura.travel * PULSE_MS;
+    aura.rebase = true;
   }
   aura.active = active;
   aura.running = running;
@@ -2368,20 +2409,57 @@ function setAuraIntent(aura: Aura, active: boolean, running: boolean, edgeOn: bo
   aura.glowOn = glowOn;
 }
 
+function breathWave(origin: number, now: number, period: number): number {
+  return 0.5 + 0.5 * Math.sin(((now - origin) / period) * Math.PI * 2 - Math.PI / 2);
+}
+
+function phaseOf(glow: NodeGlow | undefined, aura: Aura, now: number): NodePhase | null {
+  if (!glow || !aura.running) return null;
+  return {
+    breath: breathWave(glow.breathOrigin, now, BREATH_MS),
+    drift: breathWave(glow.driftOrigin, now, BREATH_MS * 1.7),
+    veil: aura.glow * glow.veil,
+    origin: glow.breathOrigin,
+  };
+}
+
+function stepNodeGlows(aura: Aura, glows: Map<string, NodeGlow>, ids: Set<string>, now: number, dt: number) {
+  for (const id of glows.keys()) if (!ids.has(id)) glows.delete(id);
+  if (aura.rebase) {
+    for (const glow of glows.values()) {
+      glow.breathOrigin = alignPhase(aura.breath, now, BREATH_MS);
+      glow.driftOrigin = alignPhase(aura.drift, now, BREATH_MS * 1.7);
+    }
+    aura.rebase = false;
+  }
+  for (const id of ids) {
+    let glow = glows.get(id);
+    if (!glow) {
+      // Joining a glow that is already visible would pop in at the current size.
+      // Start on the small point of the breath and fade. A fresh playback fades the shared veil.
+      const introduced = aura.glow > 0.2;
+      glow = { breathOrigin: now, driftOrigin: now, veil: introduced ? 0 : 1 };
+      glows.set(id, glow);
+    }
+    if (aura.running) glow.veil = easeAura(glow.veil, 1, dt, AURA_FADE_TAU);
+  }
+}
+
 function easeAura(current: number, target: number, dt: number, tau: number): number {
   const next = current + (target - current) * (1 - Math.exp(-dt / tau));
   return Math.abs(next - target) < 0.004 ? target : next;
 }
 
-function stepAura(aura: Aura, now: number) {
+function stepAura(aura: Aura, now: number, glows?: Map<string, NodeGlow>, ids?: Set<string>) {
   const dt = aura.last === 0 ? 16 : Math.min(48, Math.max(0, now - aura.last));
   aura.last = now;
   aura.presence = easeAura(aura.presence, aura.active ? 1 : 0, dt, AURA_FADE_TAU);
   aura.edge = easeAura(aura.edge, aura.edgeOn ? 1 : 0, dt, AURA_FADE_TAU);
   aura.glow = easeAura(aura.glow, aura.glowOn ? 1 : 0, dt, AURA_FADE_TAU);
+  if (glows && ids) stepNodeGlows(aura, glows, ids, now, dt);
   if (aura.running) {
-    aura.breath = 0.5 + 0.5 * Math.sin(((now - aura.breathOrigin) / BREATH_MS) * Math.PI * 2 - Math.PI / 2);
-    aura.drift = 0.5 + 0.5 * Math.sin(((now - aura.driftOrigin) / (BREATH_MS * 1.7)) * Math.PI * 2 - Math.PI / 2);
+    aura.breath = breathWave(aura.breathOrigin, now, BREATH_MS);
+    aura.drift = breathWave(aura.driftOrigin, now, BREATH_MS * 1.7);
     aura.travel = ((now - aura.travelOrigin) % PULSE_MS) / PULSE_MS;
     return;
   }
@@ -2428,11 +2506,21 @@ function paintEdgePulse(link: SimLink, context: CanvasRenderingContext2D, scale:
   }
 }
 
-function paintNodeAura(context: CanvasRenderingContext2D, x: number, y: number, radius: number, color: string, alpha: number, aura: Aura) {
-  const veil = aura.glow;
+function paintNodeAura(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  color: string,
+  alpha: number,
+  aura: Aura,
+  phase: NodePhase | null,
+) {
+  const veil = phase ? phase.veil : aura.glow;
   if (veil < 0.012) return;
-  const breath = aura.breath;
-  const drift = aura.drift;
+  const breath = phase ? phase.breath : aura.breath;
+  const drift = phase ? phase.drift : aura.drift;
+  const origin = phase ? phase.origin : aura.breathOrigin;
   const now = performance.now();
   context.save();
   context.globalAlpha = alpha;
@@ -2444,8 +2532,8 @@ function paintNodeAura(context: CanvasRenderingContext2D, x: number, y: number, 
   context.arc(x, y, radius * 0.78, 0, Math.PI * 2);
   context.fill();
   context.restore();
-  const ox = Math.sin((now - aura.breathOrigin) / 4200) * 0.7 * breath;
-  const oy = Math.sin((now - aura.breathOrigin) / 3500) * 0.6 * breath;
+  const ox = Math.sin((now - origin) / 4200) * 0.7 * breath;
+  const oy = Math.sin((now - origin) / 3500) * 0.6 * breath;
   fillAura(context, x + ox, y + oy, radius * 0.5, radius + veil * (5 + breath * 10), color, alpha * veil * (0.24 + breath * 0.12));
   fillAura(context, x - ox, y - oy, radius * 0.85, radius + veil * (12 + drift * 17), color, alpha * veil * (0.09 + drift * 0.06));
 }
@@ -2495,6 +2583,7 @@ function drawNode(
   alpha: number,
   playing: boolean,
   aura: Aura,
+  phase: NodePhase | null,
   palette: ThemePalette,
   images: boolean,
   progress: number,
@@ -2509,7 +2598,7 @@ function drawNode(
   const half = drawnHalf(node, images, progress, lift, scale);
   const color = nodeColor(palette, node.entityType);
   context.save();
-  if (playing) paintNodeAura(context, x, y, images ? outerHalf(node, true, progress, lift, scale) : half, color, alpha, aura);
+  if (playing) paintNodeAura(context, x, y, images ? outerHalf(node, true, progress, lift, scale) : half, color, alpha, aura, phase);
   context.globalAlpha = alpha;
   if (images) {
     traceShape(context, x, y, half, progress);
