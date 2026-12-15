@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "ingest": "tsx ingest/cli.ts",
+    "fetch-images": "tsx ingest/images.ts",
     "explore": "tsx server/explore.ts",
     "dev:api": "tsx server/index.ts",
     "dev:web": "pnpm --filter web dev",

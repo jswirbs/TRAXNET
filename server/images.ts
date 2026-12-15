@@ -1,5 +1,6 @@
 import type { ManagedTransaction, Session } from "neo4j-driver";
-import { asNumber, asString, write, withSession } from "../shared/db.js";
+import { asNumber, write, withSession } from "../shared/db.js";
+import { discogsAuthorization, discogsRequestHeaders, httpsUrl, urlsFromImages } from "./discogsImage.js";
 import type {
   EntityType,
   GraphNode,
@@ -106,7 +107,7 @@ async function planImages(input: ImageRequestNode[], priority: boolean): Promise
   const failed = nodes.filter((node) => node.failed && !node.anchor);
   if (failed.length > 0) await clearImages(failed);
   const stored = await readMany(nodes);
-  const auth = authorization() != null;
+  const auth = discogsAuthorization() != null;
   const results = new Map<string, ImageNodeResult>();
   const needs: ImageRequestNode[] = [];
 
@@ -282,10 +283,7 @@ async function loadEntity(type: EntityType, id: number): Promise<void> {
     return;
   }
   const body = (await response.json().catch(() => null)) as { images?: { type?: string; uri?: string; uri150?: string }[] } | null;
-  const images = body?.images ?? [];
-  const primary = images.find((image) => image.type === "primary") ?? images[0];
-  const imageUrl = httpsUrl(primary?.uri);
-  const thumbUrl = httpsUrl(primary?.uri150) ?? imageUrl;
+  const { imageUrl, thumbUrl } = urlsFromImages(body?.images);
   if (!imageUrl && !thumbUrl) await storeMiss(type, id);
   else await storeHit(type, id, imageUrl, thumbUrl);
 }
@@ -325,7 +323,7 @@ async function loadDiscography(group: ReleaseGroup): Promise<void> {
 
 async function discogsGet(path: string): Promise<Response | "gave-up"> {
   const base = (process.env.DISCOGS_API_BASE ?? "https://api.discogs.com").replace(/\/$/, "");
-  const headers = discogsHeaders();
+  const headers = discogsRequestHeaders();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await acquireHttp();
     try {
@@ -383,23 +381,6 @@ function noteLimit(response: Response): void {
   }
   const used = maxInWindow - remaining;
   while (sentAt.length < used) sentAt.push(now);
-}
-
-function discogsHeaders(): HeadersInit {
-  return {
-    Authorization: authorization() ?? "",
-    "User-Agent": process.env.DISCOGS_USER_AGENT ?? "DanceInformationSystems/0.1",
-    Accept: "application/json",
-  };
-}
-
-function authorization(): string | null {
-  const key = process.env.DISCOGS_KEY?.trim();
-  const secret = process.env.DISCOGS_SECRET?.trim();
-  if (key && secret) return `Discogs key=${key}, secret=${secret}`;
-  const token = process.env.DISCOGS_TOKEN?.trim();
-  if (token) return `Discogs token=${token}`;
-  return null;
 }
 
 function discogsLimited(): boolean {
@@ -651,12 +632,6 @@ function nodeKey(node: { type: EntityType; id: number }): string {
 
 function resultOf(node: ImageRequestNode, status: ImageNodeStatus, imageUrl: string | null, thumbUrl: string | null): ImageNodeResult {
   return { type: node.type, id: node.id, imageUrl, thumbUrl, status };
-}
-
-function httpsUrl(value: unknown): string | null {
-  const text = asString(value)?.trim();
-  if (!text || !text.startsWith("https://")) return null;
-  return text;
 }
 
 function numbers(value: unknown): number[] {

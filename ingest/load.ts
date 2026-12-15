@@ -9,6 +9,7 @@ import { BRIDGE_ARTIST_IDS, creditRole, deniedNameCypher, isCompilation, isDenie
 import { parseDiscogs } from "./parse.js";
 import type { ArtistRecord, LabelRecord, ReleaseRecord } from "./records.js";
 import { closeDriver, waitForNeo4j, withSession, write } from "../shared/db.js";
+import { rememberImages, restoreImages } from "./imageCache.js";
 
 const BATCH = 1000;
 const RELEASE_BATCH = 40;
@@ -35,6 +36,7 @@ export async function ingestFiles(
     await loadReleases(files.releases, config);
     await projectAlbums();
   }
+  if (from === "artists") await restoreImages();
   await markDeniedLabels(config);
   await computeLabelCounts();
   await buildSearchIndexes();
@@ -42,6 +44,7 @@ export async function ingestFiles(
 }
 
 async function resetDatabase(): Promise<void> {
+  await rememberImages();
   if (await wipeLocalStore()) {
     console.log("Waiting for the empty database.");
     await waitForNeo4j();

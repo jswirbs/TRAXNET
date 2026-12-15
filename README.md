@@ -25,7 +25,9 @@ brew install yt-dlp
 
 Search hits are cached in `.cache/youtube-search.json`. If search starts failing, upgrade yt-dlp. This is for personal, local use.
 
-The Discogs dump has no image elements. Covers and portraits are filled in from the Discogs API as an entity is shown, then kept until the next ingest or until that image URL fails. Set `DISCOGS_KEY` and `DISCOGS_SECRET` in `.env` (an application from the Discogs developer settings). A personal `DISCOGS_TOKEN` still works if the key is unset. Without either, the app still runs, just with no images. There is no up-front walk of the catalog.
+The Discogs dump has no image elements. Covers and portraits are filled in from the Discogs API as an entity is shown. A full ingest copies those URLs aside and writes them back onto the new graph, so Discogs is not asked again for one already stored. A URL that fails to load is fetched once more. Set `DISCOGS_KEY` and `DISCOGS_SECRET` in `.env` (an application from the Discogs developer settings). A personal `DISCOGS_TOKEN` still works if the key is unset. Without either, the app still runs, just with no images.
+
+`pnpm fetch-images` walks artists and labels that have a release in this catalog, then releases. Release covers come from each label's Discogs release list when one request covers more than one release. Pass `--all` to include every artist and label in the dump. It stays under the API rate limit. Stop it whenever you want. The next run continues with whatever is still missing. A full ingest puts the saved URLs back first, so those rows stay skipped.
 
 After the first setup, each session is:
 
