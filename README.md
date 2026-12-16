@@ -6,15 +6,15 @@ AKA a graph-based exploration tool for music (electronic in particular, where th
 
 **Explore** mode starts from one or more seed nodes and displays related artists, labels, or releases. There is a "Connections" view showing direct connections to the seed(s) and a "Related" view, showing releated nodes (same type as the seed(s)) based on shared connections with the seed(s) -- this is a simple related "algorithm" based on human connection and curation, and the relationships and reasoning for a related node is explained transparently in the UI.
 
-![The neighborhood around one seed](docs/explore-connections.png)
+<img src="docs/explore-connections.png" alt="The neighborhood around one seed" width="540">
 
-![Connections among several seeds in ring layout](docs/explore-seeds.png)
+<img src="docs/explore-seeds.png" alt="Connections among several seeds in ring layout" width="540">
 
-![Related artists ranked from a seed](docs/explore-related.jpg)
+<img src="docs/explore-related.jpg" alt="Related artists ranked from a seed" width="540">
 
 **Pathfinder** mode starts from two entities and finds a route between them (the shortest one, or a longer random-ish one). Releases along the route form a playlist for that path.
 
-![A path from one artist to another and its playlist](docs/pathfinder.png)
+<img src="docs/pathfinder.png" alt="A path from one artist to another and its playlist" width="540">
 
 ## Running
 
