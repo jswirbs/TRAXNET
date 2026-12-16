@@ -1,6 +1,6 @@
 # TRAXNET
 
-**Topological Release Adjacency eXploration Network Engine Toolkit** /s
+**Topological Release Adjacency eXploration Network Engine Toolkit**
 
 AKA a graph-based music exploration tool. It maps and visualizes the networks connecting artists, labels, and releases.
 
