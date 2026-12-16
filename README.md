@@ -1,8 +1,12 @@
 # TRAXNET
 
-**Topological Release Adjacency eXploration Network Engine Toolkit**
+**Topological Release Adjacency eXploration Network Engine Toolkit** /s
 
-AKA a graph-based exploration tool for music (electronic in particular, where there are particularly dense and interesting network effects IMO). It maps and visualizes the networks connecting artists, labels, and releases. It currently uses Discogs data as the source.
+AKA a graph-based music exploration tool. It maps and visualizes the networks connecting artists, labels, and releases.
+
+Built for electronic music initially, where there are particularly dense and interesting network effects (many small labels with cross polination between them; collaborations, remixes, and compilations connecting artists within releases; frequent artist aliases, group membership, and label spin offs). I wanted a different, visual way to explore artists, labels, and releases and the connections between them, in order to better understand the scene and find new music, using human relationships and curation as the driving force.
+
+It currently uses Discogs data dumps as the source data.
 
 **Explore** mode starts from one or more seed nodes and displays related artists, labels, or releases. There is a "Connections" view showing direct connections to the seed(s) and a "Related" view, showing releated nodes (same type as the seed(s)) based on shared connections with the seed(s) -- this is a simple related "algorithm" based on human connection and curation, and the relationships and reasoning for a related node is explained transparently in the UI.
 
