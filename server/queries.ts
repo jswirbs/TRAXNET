@@ -119,6 +119,7 @@ export async function relatedDetailed(seeds: Seed[], target: EntityType, limit =
     tagged.filter((hit) => !excluded.has(`${hit.type}:${hit.id}`)),
     limit,
     "score",
+    seeds.length,
   );
 }
 
@@ -211,7 +212,7 @@ function splitShares(total: number, count: number): number[] {
 
 type TaggedHit = Hit & { seed: Seed; similar?: boolean };
 
-function rowsFromTagged(tagged: TaggedHit[], limit: number, order: "score" | "seen"): DetailedRow[] {
+function rowsFromTagged(tagged: TaggedHit[], limit: number, order: "score" | "seen", seedCount = 1): DetailedRow[] {
   const merged = new Map<string, Bucket>();
   for (const hit of tagged) {
     const key = `${hit.type}:${hit.id}`;
@@ -242,7 +243,7 @@ function rowsFromTagged(tagged: TaggedHit[], limit: number, order: "score" | "se
   }
 
   const rows = [...merged.values()].map((row) => {
-    const { reason, reasons, scoreNote } = formatReasons(row.inputs);
+    const { reason, reasons, scoreNote } = formatReasons(row.inputs, seedCount);
     return {
       type: row.type,
       id: row.id,

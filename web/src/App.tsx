@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_NODE_CAP, MAX_NODE_CAP, MIN_NODE_CAP, RELATED_LIST_LIMIT } from "../../shared/constants";
 import type { AboutMention, EntityDetail, EntityType, GraphPayload, ImageNodeResult, PathPayload, RelatedRow, SearchHit, Seed } from "../../shared/types";
 import { ApiError, api } from "./api";
@@ -11,6 +11,7 @@ import { PathPanel, pathProblemTitle } from "./PathPanel";
 import { usePref } from "./prefs";
 import { DEFAULT_SHOW, SHOW_PREF, parseShow, serializeShow } from "./showGraph";
 import { SearchSuggest } from "./SearchSuggest";
+import { bakeGrowth, dropRemovedSeed, joinedSeed, mergeAddedSeed, removedSeed } from "./seedJoin";
 import { ThemeToggle } from "./theme";
 import { OverflowInput } from "./tooltip";
 import { Detail, MissingDetail, type DetailAction } from "./ui";
@@ -59,7 +60,7 @@ function appliedSeedOf(payload: PathPayload, requested: number): number {
   return typeof payload.appliedSeed === "number" && Number.isFinite(payload.appliedSeed) ? payload.appliedSeed : requested;
 }
 
-/** Two stops with no walk between them. The graph shows them unconnected. */
+/** Two stops after a search settles with no walk. The graph shows them unconnected. */
 function stopsGraph(stops: Array<SearchHit | null>): GraphPayload | null {
   const present = stops.filter((stop): stop is SearchHit => stop != null);
   if (present.length < 2) return null;
@@ -177,10 +178,26 @@ export function App() {
   const exploreKey = exploreCacheKey(seeds, exploreMode, graphCap, relatedTarget);
   const exploreKeyRef = useRef(exploreKey);
   exploreKeyRef.current = exploreKey;
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
+  const growthRef = useRef(growth);
+  growthRef.current = growth;
+  // Seeds whose neighborhood is already on screen, and the key that drew it.
+  // An added seed joins that graph. A new view or cap still replaces it.
+  const heldSeeds = useRef<SearchHit[]>([]);
+  const heldKey = useRef("");
   const pathKey =
     nav.path.a && nav.path.b ? pathCacheKey(nav.path.a, nav.path.b, pathKind, pathSeed, pathShowKey) : "";
   const open = mode === "explore" ? nav.explore.open : nav.path.open;
   const openKey = `${mode}:${open ? refKey(open) : ""}`;
+  // The detail effect fills this in after paint. The graph would otherwise see the
+  // previous mode's selection, then treat the restored one as a click and zoom to it.
+  const requestedId = open ? refKey(open) : null;
+  const syncedOpen = useRef<string | null>(null);
+  if (syncedOpen.current !== openKey) {
+    syncedOpen.current = openKey;
+    if (!missing && selectedId !== requestedId) setSelectedId(requestedId);
+  }
 
   function go(next: NavState, opts?: { replace?: boolean }): boolean {
     const url = `${location.pathname}${location.searchStr}`;
@@ -372,6 +389,8 @@ export function App() {
       setGraph(null);
       setGrowth(EMPTY_GROWTH);
       setExploreLoading(false);
+      heldSeeds.current = [];
+      heldKey.current = "";
       return;
     }
     const body: Seed[] = seeds.map(({ type, id }) => ({ type, id }));
@@ -384,7 +403,74 @@ export function App() {
       setGrowth(cached.growth);
       setExploreError(null);
       setExploreLoading(false);
+      heldSeeds.current = seeds;
+      heldKey.current = exploreKey;
       return;
+    }
+    const joined = joinedSeed(heldKey.current, exploreKey, heldSeeds.current, seeds);
+    const base = graphRef.current;
+    if (joined && base && base.nodes.length > 0) {
+      let cancelled = false;
+      setExploreError(null);
+      const seedBody: Seed[] = [{ type: joined.type, id: joined.id }];
+      const baked = bakeGrowth(base, growthRef.current);
+      Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(seedBody, exploreMode, graphCap, target)])
+        .then(([nextRows, delta]) => {
+          if (cancelled) return;
+          const entry = {
+            rows: nextRows,
+            graph: mergeAddedSeed(baked, delta, joined),
+            growth: { extra: { nodes: [], links: [] }, exhausted: new Set<string>(), removed: new Set<string>() },
+          };
+          exploreCache.set(exploreKey, entry);
+          setRows(nextRows);
+          setGraph(entry.graph);
+          setGrowth(entry.growth);
+          setExploreLoading(false);
+          heldSeeds.current = seeds;
+          heldKey.current = exploreKey;
+        })
+        .catch((reason) => {
+          if (cancelled) return;
+          setExploreError(reason instanceof Error ? reason.message : String(reason));
+          setExploreLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const removed = removedSeed(heldKey.current, exploreKey, heldSeeds.current, seeds);
+    if (removed && base && base.nodes.length > 0) {
+      let cancelled = false;
+      setExploreError(null);
+      const baked = bakeGrowth(base, growthRef.current);
+      const trimmed = dropRemovedSeed(baked, removed, seeds);
+      const keptGrowth: GraphGrowth = {
+        extra: { nodes: [], links: [] },
+        exhausted: new Set([...growthRef.current.exhausted].filter((id) => id !== `${removed.type}:${removed.id}`)),
+        removed: new Set(),
+      };
+      const entry = { rows, graph: trimmed, growth: keptGrowth };
+      exploreCache.set(exploreKey, entry);
+      setGraph(trimmed);
+      setGrowth(keptGrowth);
+      setExploreLoading(false);
+      heldSeeds.current = seeds;
+      heldKey.current = exploreKey;
+      api
+        .related(body, exploreMode, listLimit, target)
+        .then((nextRows) => {
+          const saved = exploreCache.get(exploreKey);
+          if (saved) saved.rows = nextRows;
+          if (!cancelled) setRows(nextRows);
+        })
+        .catch((reason) => {
+          if (cancelled) return;
+          setExploreError(reason instanceof Error ? reason.message : String(reason));
+        });
+      return () => {
+        cancelled = true;
+      };
     }
     let cancelled = false;
     setExploreError(null);
@@ -405,6 +491,8 @@ export function App() {
         setGraph(nextGraph);
         setGrowth(entry.growth);
         setExploreLoading(false);
+        heldSeeds.current = seeds;
+        heldKey.current = exploreKey;
       })
       .catch((reason) => {
         if (cancelled) return;
@@ -441,7 +529,7 @@ export function App() {
   const shown = pathSignature(pathPayload);
   if (shown) shownPath.current = shown;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     regenEpoch.current += 1;
     const readyA = navRef.current.path.a;
     const readyB = navRef.current.path.b;
@@ -688,19 +776,28 @@ export function App() {
                 },
               ];
 
-  const pathGraph: GraphPayload | null =
-    pathPayload && pathPayload.nodes.length > 0 ? { nodes: pathPayload.nodes, links: pathPayload.links } : stopsGraph(stops);
+  // State lags the cache by a frame. Read the cache so a hit draws immediately,
+  // and treat a miss as loading before the effect marks pathLoading.
+  const visiblePath = pathPayload ?? (pathKey ? pathCache.peek(pathKey) : undefined) ?? null;
+  const pathBusy = Boolean(pathKey) && pathError == null && (pathLoading || visiblePath == null);
+  // A search in flight keeps the graph empty so the catalog animation shows.
+  // A and B with no links is reserved for a settled search that found no path.
+  const pathGraph: GraphPayload | null = pathBusy
+    ? null
+    : visiblePath && visiblePath.nodes.length > 0
+      ? { nodes: visiblePath.nodes, links: visiblePath.links }
+      : stopsGraph(stops);
   const pathProblem = pathProblemTitle(pathError);
   const pathWaiting = stops.some((stop) => stop == null);
-  const pathMissing = pathPayload != null && (pathPayload.shortestHops == null || pathPayload.nodes.length === 0);
+  const pathMissing = visiblePath != null && (visiblePath.shortestHops == null || visiblePath.nodes.length === 0);
   const pathEmpty =
     pathProblem ??
     (pathWaiting
       ? "Pick two entities to find a path from A to B"
-      : pathLoading
+      : pathBusy
         ? "Searching the catalog"
         : pathMissing
-          ? `No path found within ${pathPayload.limit} hops`
+          ? `No path found within ${visiblePath.limit} hops`
           : "Pick two entities to find a path from A to B");
 
   return (
@@ -797,9 +894,9 @@ export function App() {
               stops={stops}
               focused={focused}
               kind={pathKind}
-              payload={pathPayload}
+              payload={visiblePath}
               error={pathError}
-              loading={pathLoading}
+              loading={pathBusy}
               onFocus={setFocused}
               onPick={fillStop}
               onClear={(index) => {
@@ -829,6 +926,7 @@ export function App() {
         <section className="map">
           {mode === "explore" ? (
             <GraphView
+              key="explore"
               payload={graph}
               selectedId={selectedId}
               highlightId={listHoverId}
@@ -851,6 +949,7 @@ export function App() {
             />
           ) : (
             <GraphView
+              key="path"
               payload={pathGraph}
               selectedId={selectedId}
               nodeCap={nodeCap}
@@ -860,7 +959,7 @@ export function App() {
               onSetStop={(node, index) => fillStop(nodeHit(node), index)}
               emptyMessage={pathEmpty}
               emptyItalic={pathProblem != null || pathMissing}
-              loading={pathLoading}
+              loading={pathBusy}
               showNodeCap={false}
               layout="path"
             />

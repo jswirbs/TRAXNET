@@ -76,8 +76,13 @@ test("formatReasons attributes each seed when several are selected", () => {
   ]);
   assert.equal(
     pair.reason,
-    "Via Objekt — 2 shared labels: PAN and Leisure System · Via Call Super — 1 shared label: Houndstooth",
+    "Via Objekt — 2 shared labels: PAN and Leisure System\nVia Call Super — 1 shared label: Houndstooth",
   );
+});
+
+test("formatReasons names the one seed when several are selected", () => {
+  const row = formatReasons([{ seedName: "Ital (3)", sharedLabels: [{ id: 1, name: "Planet Mu", weight: 2 }] }], 3);
+  assert.equal(row.reason, "Via Ital (3) — 1 shared label: Planet Mu");
 });
 
 test("formatReasons names the shared label, artist, and styles of a release", () => {

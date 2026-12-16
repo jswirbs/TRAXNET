@@ -29,6 +29,9 @@ export function createLru<T>(limit: number) {
       map.set(key, value);
       return value;
     },
+    peek(key: string): T | undefined {
+      return map.get(key);
+    },
     set(key: string, value: T) {
       if (map.has(key)) map.delete(key);
       map.set(key, value);

@@ -59,16 +59,21 @@ const RELEASE_LINE =
 const TIE_LINE = "On this label, a primary release counts 1, an appearance 0.5, and a remix 0.25, up to 4";
 const ROLE_LINE = "A primary credit counts 2, an appearance 1, and a remix 0.5\nIssuing the release counts 2";
 
-/** Turn per-seed pieces into the row sentence and the score tooltip. */
-export function formatReasons(pieces: ReasonInput[]): { reason: string; reasons: ReasonPiece[]; scoreNote: string } {
+/** Turn per-seed pieces into the row sentence and the score tooltip.
+ *  seedCount is how many seeds are selected. With more than one, every line names its seed.
+ */
+export function formatReasons(
+  pieces: ReasonInput[],
+  seedCount = 1,
+): { reason: string; reasons: ReasonPiece[]; scoreNote: string } {
   const scoreNote = formatScoreNote(pieces);
   const reasons = pieces
     .map((piece) => ({ seedName: piece.seedName, text: textOf(piece) }))
     .filter((piece) => piece.text.length > 0);
   if (reasons.length === 0) return { reason: "", reasons: [], scoreNote };
-  if (reasons.length === 1) return { reason: reasons[0].text, reasons, scoreNote };
+  if (reasons.length === 1 && seedCount <= 1) return { reason: reasons[0].text, reasons, scoreNote };
   return {
-    reason: reasons.map((piece) => `Via ${piece.seedName} — ${piece.text}`).join(" · "),
+    reason: reasons.map((piece) => `Via ${piece.seedName} — ${piece.text}`).join("\n"),
     reasons,
     scoreNote,
   };

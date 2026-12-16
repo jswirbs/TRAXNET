@@ -223,7 +223,7 @@ main {
 
 .hits strong, .rows strong { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
 
-.hits small, .rows small { display: block; }
+.hits small, .rows small { display: block; white-space: pre-line; }
 
 .related-rows .row-copy { position: relative; flex: 1; min-width: 0; }
 .related-rows strong { min-width: 0; font-weight: normal; }
