@@ -1,10 +1,20 @@
-# Dance information systems
+# TRAXNET
 
-A graph-based exploration tool for electronic music. It maps and visualizes the networks connecting artists, labels, and releases. It currently uses Discogs data as the source.
+**Topological Release Adjacency eXploration Network Engine Toolkit**
 
-**Explore** mode starts from one or more seed nodes and lists related artists, labels, or releases. A row ranks higher when it shares more connections with the seeds (the shared links and reasoning for the similarity score are explained clearly). The same neighborhood is drawn as a graph.
+AKA a graph-based exploration tool for music (electronic in particular, where there are particularly dense and interesting network effects IMO). It maps and visualizes the networks connecting artists, labels, and releases. It currently uses Discogs data as the source.
 
-**Pathfinder** mode starts from two entities and finds a route between them (the shortest one, or a longer random-ish one). Releases along the route become a playlist for that path.
+**Explore** mode starts from one or more seed nodes and displays related artists, labels, or releases. There is a "Connections" view showing direct connections to the seed(s) and a "Related" view, showing releated nodes (same type as the seed(s)) based on shared connections with the seed(s) -- this is a simple related "algorithm" based on human connection and curation, and the relationships and reasoning for a related node is explained transparently in the UI.
+
+![The neighborhood around one seed](docs/explore-connections.png)
+
+![Connections among several seeds in ring layout](docs/explore-seeds.png)
+
+![Related artists ranked from a seed](docs/explore-related.jpg)
+
+**Pathfinder** mode starts from two entities and finds a route between them (the shortest one, or a longer random-ish one). Releases along the route form a playlist for that path.
+
+![A path from one artist to another and its playlist](docs/pathfinder.png)
 
 ## Running
 
@@ -17,17 +27,15 @@ pnpm install
 cp .env.example .env
 ```
 
-Start the database and load a catalog, described in the two sections below. Pathfinder plays a Discogs YouTube URL when a release has one, and otherwise searches YouTube with [yt-dlp](https://github.com/yt-dlp/yt-dlp). Install it so the `yt-dlp` command is on your `PATH`:
+Start the database and load a catalog, described in the two sections below. THe app plays a Discogs YouTube URL for a release if it has one, otherwise we search YouTube with [yt-dlp](https://github.com/yt-dlp/yt-dlp). Install it so the `yt-dlp` command is on your `PATH`:
 
 ```bash
 brew install yt-dlp
 ```
 
-Search hits are cached in `.cache/youtube-search.json`. If search starts failing, upgrade yt-dlp. This is for personal, local use.
+Search hits are cached in `.cache/youtube-search.json`. If search starts failing, upgrade yt-dlp. *This is for personal, local use.*
 
 The Discogs dump has no image elements. Covers and portraits are filled in from the Discogs API as an entity is shown. A full ingest copies those URLs aside and writes them back onto the new graph, so Discogs is not asked again for one already stored. A URL that fails to load is fetched once more. Set `DISCOGS_KEY` and `DISCOGS_SECRET` in `.env` (an application from the Discogs developer settings). A personal `DISCOGS_TOKEN` still works if the key is unset. Without either, the app still runs, just with no images.
-
-`pnpm fetch-images` walks artists and labels that have a release in this catalog, then releases. Release covers come from each label's Discogs release list when one request covers more than one release. Pass `--all` to include every artist and label in the dump. It stays under the API rate limit. Stop it whenever you want. The next run continues with whatever is still missing. A full ingest puts the saved URLs back first, so those rows stay skipped.
 
 After the first setup, each session is:
 
@@ -42,8 +50,6 @@ pnpm dev:web
 - Neo4j Browser: http://localhost:7474 (`neo4j` / `discogs-graph`)
 
 The API and the site each stay running in their own terminal. Neo4j stays up in the background. The API reads `NEO4J_URI` from `.env`, which defaults to `bolt://localhost:7687`.
-
-`pnpm explore Workshop` is optional. It prints the same related lists in the terminal.
 
 ## Neo4j
 
@@ -71,4 +77,4 @@ Run ingest again when you want to replace the catalog.
 
 ## Discogs notice
 
-This application uses Discogs’ API but is not affiliated with, sponsored or endorsed by Discogs. ‘Discogs’ is a trademark of Zink Media, LLC.
+*This application uses Discogs’ API but is not affiliated with, sponsored or endorsed by Discogs. ‘Discogs’ is a trademark of Zink Media, LLC.*

@@ -52,7 +52,7 @@ const PALETTES: Record<ThemeName, ThemePalette> = {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = usePref<ThemeName>("dis-theme", "light", parseThemeName, (value) => value);
+  const [theme, setTheme] = usePref<ThemeName>("traxnet-theme", "light", parseThemeName, (value) => value);
   const themeRef = useRef(theme);
   themeRef.current = theme;
   // The attribute swaps the page tokens. `palette` is the destination; the graph

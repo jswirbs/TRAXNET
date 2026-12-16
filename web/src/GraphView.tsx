@@ -106,7 +106,7 @@ const LABEL_FONT = 11;
 // Screen pixels. Subtext wraps inside this width and stops at two lines.
 const LABEL_SUB_WIDTH = 168;
 const LABEL_SUB_LINES = 2;
-const LAYOUT_PREF = "dis-graph-layout";
+const LAYOUT_PREF = "traxnet-graph-layout";
 const DEFAULT_LAYOUT: ExploreLayout = "proximity";
 const FADE_TAU = 110;
 const FADE_SNAP = 0.02;
@@ -116,7 +116,7 @@ const PLAY_BUTTON = 22;
 const LABEL_GAP = 4;
 // Graph units. The smallest hit radius, so a tiny node is still easy to point at.
 const NODE_HIT = 12;
-const IMAGES_PREF = "dis-graph-images";
+const IMAGES_PREF = "traxnet-graph-images";
 const IMAGE_DISC = 7;
 const IMAGE_SEED = 11;
 const SQUARE_GROW = 1.35;

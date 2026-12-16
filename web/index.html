@@ -3,10 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Dance information systems</title>
+    <title>TRAXNET</title>
     <script>
       try {
-        var theme = localStorage.getItem("dis-theme");
+        var theme = localStorage.getItem("traxnet-theme");
+        if (theme == null) {
+          var legacy = localStorage.getItem("dis-theme");
+          if (legacy === "dark" || legacy === "light") {
+            localStorage.setItem("traxnet-theme", legacy);
+            theme = legacy;
+          }
+        }
         if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
       } catch (e) {}
     </script>

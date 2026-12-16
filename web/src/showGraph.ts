@@ -5,7 +5,7 @@ export type GraphShow = Record<EntityType | "alias" | "member" | "sublabel" | "r
 
 export type ShownLink = GraphLink & { note?: string };
 
-export const SHOW_PREF = "dis-graph-types";
+export const SHOW_PREF = "traxnet-graph-types";
 
 export const DEFAULT_SHOW: GraphShow = {
   artist: true,

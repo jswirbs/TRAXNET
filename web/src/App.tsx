@@ -157,7 +157,7 @@ export function App() {
   const [growth, setGrowth] = useState<GraphGrowth>(EMPTY_GROWTH);
   const [exploreError, setExploreError] = useState<string | null>(null);
   const [exploreLoading, setExploreLoading] = useState(false);
-  const [nodeCap, setNodeCap] = usePref("dis-node-cap", DEFAULT_NODE_CAP, parseNodeCap, (value) => String(value));
+  const [nodeCap, setNodeCap] = usePref("traxnet-node-cap", DEFAULT_NODE_CAP, parseNodeCap, (value) => String(value));
   const [graphCap, setGraphCap] = useState(nodeCap);
 
   const stops: Array<SearchHit | null> = [nav.path.a, nav.path.b];
@@ -803,7 +803,7 @@ export function App() {
   return (
     <div className="page">
       <header>
-        <h1>DANCE INFORMATION SYSTEMS</h1>
+        <h1>TRAXNET</h1>
         <div className="toggle mode-toggle">
           <div className="mode-tabs" role="tablist" aria-label="Mode">
             <button type="button" role="tab" aria-selected={mode === "explore"} onClick={() => go({ ...nav, mode: "explore" })}>

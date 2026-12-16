@@ -82,7 +82,7 @@ export function PlayerProvider({
   const [session, setSession] = useState<PlayerSession | null>(null);
   const sessionRef = useRef(session);
   sessionRef.current = session;
-  const [storedVideo, setStoredVideo] = usePref<boolean | null>("dis-player-video", null, parseOptionalBool, serializeOptionalBool);
+  const [storedVideo, setStoredVideo] = usePref<boolean | null>("traxnet-player-video", null, parseOptionalBool, serializeOptionalBool);
   const [videoOpen, setVideoOpenState] = useState(() => storedVideo ?? defaultVideoOpen());
   useEffect(() => {
     if (storedVideo != null) setVideoOpenState(storedVideo);

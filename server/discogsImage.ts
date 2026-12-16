@@ -102,7 +102,7 @@ export function discogsAuthorization(): string | null {
 export function discogsRequestHeaders(): HeadersInit {
   return {
     Authorization: discogsAuthorization() ?? "",
-    "User-Agent": process.env.DISCOGS_USER_AGENT ?? "DanceInformationSystems/0.1",
+    "User-Agent": process.env.DISCOGS_USER_AGENT ?? "Traxnet/0.1",
     Accept: "application/json",
   };
 }

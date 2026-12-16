@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 
-const LAYOUT_KEY = "dis-graph-layout";
+const LAYOUT_KEY = "traxnet-graph-layout";
 const LEGACY_LAYOUT_KEY = "graph-explore-layout";
 
 const values = new Map<string, unknown>();
@@ -20,7 +20,20 @@ function bindStorage() {
   });
 }
 
+/** Copy a preference saved under the old dis- prefix the first time the new key is read. */
+function adoptLegacy(key: string) {
+  if (typeof window === "undefined" || !key.startsWith("traxnet-")) return;
+  try {
+    if (localStorage.getItem(key) != null) return;
+    const previous = localStorage.getItem("dis-" + key.slice("traxnet-".length));
+    if (previous != null) localStorage.setItem(key, previous);
+  } catch {
+    // Preference is optional.
+  }
+}
+
 function readRaw(key: string): string | null {
+  adoptLegacy(key);
   try {
     return localStorage.getItem(key);
   } catch {
@@ -45,6 +58,7 @@ function notify(key: string) {
 /** Copy the old tab-scoped layout once, so a layout chosen before this key existed survives a new session. */
 function migrateLayout() {
   if (typeof window === "undefined") return;
+  adoptLegacy(LAYOUT_KEY);
   try {
     if (localStorage.getItem(LAYOUT_KEY) != null) return;
     const legacy = sessionStorage.getItem(LEGACY_LAYOUT_KEY);
