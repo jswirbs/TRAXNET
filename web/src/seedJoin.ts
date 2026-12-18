@@ -14,7 +14,7 @@ function keyPrefix(key: string): string {
 
 /**
  * The seed to fold into the graph already on screen.
- * A different view, related target, or node cap still replaces the neighborhood.
+ * A different view, related target, node cap, or filter set still replaces the neighborhood.
  */
 export function joinedSeed(previousKey: string, nextKey: string, previous: SearchHit[], next: SearchHit[]): SearchHit | null {
   const added = addedSeed(previous, next);
@@ -24,7 +24,7 @@ export function joinedSeed(previousKey: string, nextKey: string, previous: Searc
 
 /**
  * The one seed taken off an existing list.
- * A different view, related target, or node cap still replaces the neighborhood.
+ * A different view, related target, node cap, or filter set still replaces the neighborhood.
  */
 export function removedSeed(previousKey: string, nextKey: string, previous: SearchHit[], next: SearchHit[]): SearchHit | null {
   if (!previousKey || keyPrefix(previousKey) !== keyPrefix(nextKey)) return null;

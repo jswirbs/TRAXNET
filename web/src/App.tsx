@@ -48,8 +48,8 @@ function parseNodeCap(raw: string): number | null {
   return value;
 }
 
-function exploreCacheKey(seeds: SearchHit[], view: string, cap: number, related: string): string {
-  return `${view}|${related}|${cap}|${seeds.map((seed) => refKey(seed)).join(",")}`;
+function exploreCacheKey(seeds: SearchHit[], view: string, cap: number, related: string, showKey: string): string {
+  return `${view}|${related}|${cap}|${showKey}|${seeds.map((seed) => refKey(seed)).join(",")}`;
 }
 
 function pathCacheKey(a: SearchHit, b: SearchHit, kind: string, seed: number, showKey: string): string {
@@ -164,8 +164,8 @@ export function App() {
   const [focused, setFocused] = useState(0);
   const pathKind = nav.path.kind;
   const pathSeed = nav.path.seed;
-  const [pathShow] = usePref(SHOW_PREF, DEFAULT_SHOW, parseShow, serializeShow);
-  const pathShowKey = serializeShow(pathShow);
+  const [graphShow] = usePref(SHOW_PREF, DEFAULT_SHOW, parseShow, serializeShow);
+  const graphShowKey = serializeShow(graphShow);
   const regenEpoch = useRef(0);
   const rolling = useRef(false);
   const rollBumps = useRef(0);
@@ -175,7 +175,7 @@ export function App() {
   const [pathLoading, setPathLoading] = useState(false);
 
   const relatedTarget = exploreMode === "related" ? (nav.explore.related ?? seeds[0]?.type ?? "") : "";
-  const exploreKey = exploreCacheKey(seeds, exploreMode, graphCap, relatedTarget);
+  const exploreKey = exploreCacheKey(seeds, exploreMode, graphCap, relatedTarget, graphShowKey);
   const exploreKeyRef = useRef(exploreKey);
   exploreKeyRef.current = exploreKey;
   const graphRef = useRef(graph);
@@ -187,7 +187,7 @@ export function App() {
   const heldSeeds = useRef<SearchHit[]>([]);
   const heldKey = useRef("");
   const pathKey =
-    nav.path.a && nav.path.b ? pathCacheKey(nav.path.a, nav.path.b, pathKind, pathSeed, pathShowKey) : "";
+    nav.path.a && nav.path.b ? pathCacheKey(nav.path.a, nav.path.b, pathKind, pathSeed, graphShowKey) : "";
   const open = mode === "explore" ? nav.explore.open : nav.path.open;
   const openKey = `${mode}:${open ? refKey(open) : ""}`;
   // The detail effect fills this in after paint. The graph would otherwise see the
@@ -414,7 +414,10 @@ export function App() {
       setExploreError(null);
       const seedBody: Seed[] = [{ type: joined.type, id: joined.id }];
       const baked = bakeGrowth(base, growthRef.current);
-      Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(seedBody, exploreMode, graphCap, target)])
+      Promise.all([
+        api.related(body, exploreMode, listLimit, target, graphShow),
+        api.graph(seedBody, exploreMode, graphCap, target, graphShow),
+      ])
         .then(([nextRows, delta]) => {
           if (cancelled) return;
           const entry = {
@@ -458,7 +461,7 @@ export function App() {
       heldSeeds.current = seeds;
       heldKey.current = exploreKey;
       api
-        .related(body, exploreMode, listLimit, target)
+        .related(body, exploreMode, listLimit, target, graphShow)
         .then((nextRows) => {
           const saved = exploreCache.get(exploreKey);
           if (saved) saved.rows = nextRows;
@@ -478,7 +481,10 @@ export function App() {
     setRows([]);
     setGraph(null);
     setGrowth(EMPTY_GROWTH);
-    Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(body, exploreMode, graphCap, target)])
+    Promise.all([
+      api.related(body, exploreMode, listLimit, target, graphShow),
+      api.graph(body, exploreMode, graphCap, target, graphShow),
+    ])
       .then(([nextRows, nextGraph]) => {
         if (cancelled) return;
         const entry = {
@@ -560,7 +566,7 @@ export function App() {
         kind,
         seed,
         undefined,
-        pathShow,
+        graphShow,
       )
       .then((payload) => {
         if (cancelled) return;
@@ -586,7 +592,7 @@ export function App() {
         rollBumps.current = 0;
         shownPath.current = signature;
         const applied = appliedSeedOf(payload, seed);
-        pathCache.set(pathCacheKey(readyA, readyB, kind, applied, pathShowKey), payload);
+        pathCache.set(pathCacheKey(readyA, readyB, kind, applied, graphShowKey), payload);
         setPathPayload(payload);
         setPathLoading(false);
         rememberPath(payload, readyA, readyB, kind, seed);

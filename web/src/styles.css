@@ -1048,8 +1048,10 @@ main {
 
 .graph-settings-panel legend { padding: 0 4px; }
 .graph-settings-panel label { display: flex; gap: 6px; align-items: center; }
+.graph-settings-panel .filter-section { display: grid; gap: 4px; }
+.graph-settings-panel .filter-heading { margin: 6px 0 0; }
+.graph-settings-panel .filter-section:first-child .filter-heading { margin-top: 0; }
 .graph-settings-panel label.show-nested { margin-left: 20px; }
-.graph-settings-panel label span.is-muted { opacity: 0.45; }
 .error { color: var(--danger); }
 
 .now-playing {

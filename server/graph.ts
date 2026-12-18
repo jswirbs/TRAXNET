@@ -1,6 +1,7 @@
 import { asNumber, asString, asStrings, withSession } from "../shared/db.js";
 import { keepSeedComponent } from "../shared/connected.js";
 import { DEFAULT_NODE_CAP, IDENTITY_CAP, MAX_NODE_CAP, MIN_NODE_CAP, RELATED_LIST_LIMIT } from "../shared/constants.js";
+import { FILTERS_ALL, creditTypes, releaseAllowed, type GraphFilters } from "../shared/filters.js";
 import { discogsKeys, emptyDiscogsLookup, plainDiscogsText, type DiscogsLookup } from "../shared/discogsText.js";
 import type { EntityType, ExploreMode, GraphLink, GraphNode, GraphPayload, Seed } from "../shared/types.js";
 import { catalog as listed, neoLabel } from "./cypher.js";
@@ -16,18 +17,19 @@ export async function graphFor(
   mode: ExploreMode,
   nodeCap = DEFAULT_NODE_CAP,
   target?: EntityType,
+  filters: GraphFilters = FILTERS_ALL,
 ): Promise<GraphPayload> {
   const cap = Math.min(MAX_NODE_CAP, Math.max(MIN_NODE_CAP, Math.round(nodeCap)));
   seeds = uniqueSeeds(await Promise.all(seeds.map(resolveSeed)));
   if (seeds.length === 0) return { nodes: [], links: [] };
   if (mode !== "connections") {
     const chosen = target && seeds.some((seed) => seed.type === target) ? target : seeds[0]!.type;
-    const payload = await relatedGraph(seeds, chosen, cap);
+    const payload = await relatedGraph(seeds, chosen, cap, filters);
     const kept = keepSeedComponent(payload.nodes, payload.links);
     await attachGraphExtras(kept.nodes);
     return kept;
   }
-  const { payload, catalogs } = await connectionsGraph(seeds, cap);
+  const { payload, catalogs } = await connectionsGraph(seeds, cap, filters);
   const kept = keepSeedComponent(payload.nodes, payload.links);
   await attachGraphExtras(kept.nodes);
   const keptIds = new Set(kept.nodes.map((node) => node.id));
@@ -107,16 +109,20 @@ function plainBlurb(raw: string | null, lookup: DiscogsLookup): string | null {
   return text.length > 240 ? `${text.slice(0, 239).trimEnd()}…` : text;
 }
 
-async function connectionsGraph(seeds: Seed[], cap: number): Promise<{ payload: GraphPayload; catalogs: SeedCatalog[] }> {
-  const catalogs = await Promise.all(seeds.map((seed) => seedCatalog(seed, cap)));
+async function connectionsGraph(
+  seeds: Seed[],
+  cap: number,
+  filters: GraphFilters,
+): Promise<{ payload: GraphPayload; catalogs: SeedCatalog[] }> {
+  const catalogs = await Promise.all(seeds.map((seed) => seedCatalog(seed, cap, filters)));
   const nodes = new Map(packConnections(catalogs, cap).map((node) => [node.id, node]));
   const links: GraphLink[] = [];
-  await linkAmong(nodes, links);
+  await linkAmong(nodes, links, filters);
   return { payload: { nodes: [...nodes.values()], links }, catalogs };
 }
 
-async function relatedGraph(seeds: Seed[], target: EntityType, cap: number): Promise<GraphPayload> {
-  const rows = await relatedDetailed(seeds, target, RELATED_LIST_LIMIT);
+async function relatedGraph(seeds: Seed[], target: EntityType, cap: number, filters: GraphFilters): Promise<GraphPayload> {
+  const rows = await relatedDetailed(seeds, target, RELATED_LIST_LIMIT, filters);
   const nodes = new Map<string, GraphNode>();
   const add = (type: EntityType, id: number, name: string, seed: boolean, year: number | null = null): string | null => {
     const key = `${type}:${id}`;
@@ -156,8 +162,8 @@ async function relatedGraph(seeds: Seed[], target: EntityType, cap: number): Pro
     }
   }
 
-  await explainRelated(nodes, rows, seeds, target, cap);
-  await linkAmong(nodes, links);
+  await explainRelated(nodes, rows, seeds, target, cap, filters);
+  await linkAmong(nodes, links, filters);
   return { nodes: [...nodes.values()], links };
 }
 
@@ -174,6 +180,7 @@ async function explainRelated(
   seeds: Seed[],
   target: EntityType,
   cap: number,
+  filters: GraphFilters,
 ): Promise<void> {
   const seedLabelIds = seeds.filter((seed) => seed.type === "label").map((seed) => seed.id);
   const seedArtistIds = seeds.filter((seed) => seed.type === "artist").map((seed) => seed.id);
@@ -245,7 +252,7 @@ async function explainRelated(
     }
   }
 
-  const found = await releasesForSides([...sides.values()]);
+  const found = await releasesForSides([...sides.values()], filters);
   const take = (artistId: number, labelId: number, limit: number) =>
     (found.get(`${artistId}:${labelId}`) ?? []).slice(0, limit);
   const drawnByBridge = new Set<string>();
@@ -274,7 +281,7 @@ async function explainRelated(
   }
 }
 
-async function releasesForSides(sides: ReleaseSide[]): Promise<Map<string, FoundRelease[]>> {
+async function releasesForSides(sides: ReleaseSide[], filters: GraphFilters): Promise<Map<string, FoundRelease[]>> {
   const found = new Map<string, FoundRelease[]>();
   if (sides.length === 0) return found;
   return withSession(async (session) => {
@@ -282,7 +289,8 @@ async function releasesForSides(sides: ReleaseSide[]): Promise<Map<string, Found
       `UNWIND $sides AS side
        CALL {
          WITH side
-         MATCH (a:Artist {discogsId: side.artistId})-[c:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)<-[:ISSUED]-(l:Label {discogsId: side.labelId})
+         MATCH (a:Artist {discogsId: side.artistId})-[c:${creditTypes(filters)}]->(r:Release)<-[:ISSUED]-(l:Label {discogsId: side.labelId})
+         WHERE ${releaseAllowed("r", filters)}
          WITH r, max(CASE WHEN c:PRIMARY_ON THEN 2 WHEN c:APPEARS_ON THEN 1 ELSE 0 END) AS rank
          ORDER BY rank DESC, coalesce(r.year, 0) DESC, r.discogsId
          LIMIT ${CATALOG_CAP}
@@ -372,7 +380,7 @@ function nodeKey(nodes: Map<string, GraphNode>, type: EntityType, id: number | n
 }
 
 /** Catalog, alias, membership, and sublabel edges whose ends are both already plotted. */
-async function linkAmong(nodes: Map<string, GraphNode>, links: GraphLink[]): Promise<void> {
+async function linkAmong(nodes: Map<string, GraphNode>, links: GraphLink[], filters: GraphFilters): Promise<void> {
   const seen = new Set(links.map((link) => `${link.kind}|${link.source}|${link.target}`));
   const pushLink = (link: GraphLink) => {
     const key = `${link.kind}|${link.source}|${link.target}`;
@@ -390,7 +398,7 @@ async function linkAmong(nodes: Map<string, GraphNode>, links: GraphLink[]): Pro
   await withSession(async (session) => {
     if (artistIds.length > 0 && releaseIds.length > 0) {
       const credits = await session.run(
-        `MATCH (shown:Artist)-[c:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
+        `MATCH (shown:Artist)-[c:${creditTypes(filters)}]->(r:Release)
          WHERE shown.discogsId IN $artistIds AND r.discogsId IN $releaseIds
          RETURN shown.discogsId AS artistId, r.discogsId AS releaseId, collect(DISTINCT type(c)) AS credits`,
         { artistIds, releaseIds },
@@ -421,9 +429,10 @@ async function linkAmong(nodes: Map<string, GraphNode>, links: GraphLink[]): Pro
       }
     }
 
-    if (artistIds.length > 1) {
+    const identity = [filters.alias ? "ALIAS_OF" : "", filters.member ? "MEMBER_OF" : ""].filter(Boolean).join("|");
+    if (artistIds.length > 1 && identity) {
       const people = await session.run(
-        `MATCH (a:Artist)-[rel:ALIAS_OF|MEMBER_OF]->(b:Artist)
+        `MATCH (a:Artist)-[rel:${identity}]->(b:Artist)
          WHERE a.discogsId IN $artistIds AND b.discogsId IN $artistIds
          RETURN a.discogsId AS fromId, b.discogsId AS toId, type(rel) AS kind`,
         { artistIds },
@@ -436,7 +445,7 @@ async function linkAmong(nodes: Map<string, GraphNode>, links: GraphLink[]): Pro
       }
     }
 
-    if (labelIds.length > 1) {
+    if (labelIds.length > 1 && filters.sublabel) {
       const family = await session.run(
         `MATCH (child:Label)-[:SUBLABEL_OF]->(parent:Label)
          WHERE child.discogsId IN $labelIds AND parent.discogsId IN $labelIds
@@ -474,7 +483,7 @@ async function lookupCard(seed: Seed): Promise<{ name: string; year: number | nu
 }
 
 /** Ranked candidates for one seed. The bridge release is the newest on that artist–label pair. */
-async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
+async function seedCatalog(seed: Seed, limit: number, filters: GraphFilters): Promise<SeedCatalog> {
   const take = Math.max(1, Math.round(limit));
   return withSession(async (session) => {
     const field = seed.type === "release" ? "n.title" : "n.name";
@@ -496,8 +505,10 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
       releases: [],
       directs: [],
     };
+    const credits = creditTypes(filters);
     if (seed.type === "artist") {
-      catalog.aliases = pieces(await session.run(
+      catalog.aliases = filters.alias
+        ? pieces(await session.run(
         `MATCH (seed:Artist {discogsId: $id})-[:ALIAS_OF]-(alias:Artist)
          WHERE alias <> seed AND ${listed("alias")}
          WITH DISTINCT alias
@@ -505,8 +516,10 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
          ORDER BY coalesce(alias.releaseCount, 0) DESC, alias.name
          LIMIT ${IDENTITY_CAP}`,
         { id: seed.id },
-      ), "artist");
-      catalog.members = pieces(await session.run(
+      ), "artist")
+        : [];
+      catalog.members = filters.member
+        ? pieces(await session.run(
         `MATCH (seed:Artist {discogsId: $id})-[:MEMBER_OF]-(member:Artist)
          WHERE member <> seed AND ${listed("member")}
          WITH DISTINCT member
@@ -514,16 +527,18 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
          ORDER BY coalesce(member.releaseCount, 0) DESC, member.name
          LIMIT ${IDENTITY_CAP}`,
         { id: seed.id },
-      ), "artist");
+      ), "artist")
+        : [];
       catalog.bridged = bridges(await session.run(
-        `MATCH (seed:Artist {discogsId: $id})-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)<-[:ISSUED]-(l:Label)
-         WHERE ${listed("l")}
+        `MATCH (seed:Artist {discogsId: $id})-[:${credits}]->(r:Release)<-[:ISSUED]-(l:Label)
+         WHERE ${listed("l")} AND ${releaseAllowed("r", filters)}
          WITH seed, l, count(DISTINCT r) AS releases
          ORDER BY releases DESC, l.name
          LIMIT ${take}
          CALL {
            WITH seed, l
-           MATCH (seed)-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(bridge:Release)<-[:ISSUED]-(l)
+           MATCH (seed)-[:${credits}]->(bridge:Release)<-[:ISSUED]-(l)
+           WHERE ${releaseAllowed("bridge", filters)}
            RETURN bridge.discogsId AS releaseId, bridge.title AS releaseName, bridge.year AS releaseYear
            ORDER BY coalesce(bridge.year, 0) DESC, bridge.discogsId
            LIMIT 1
@@ -533,7 +548,8 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
         { id: seed.id },
       ), "label");
       catalog.releases = pieces(await session.run(
-        `MATCH (seed:Artist {discogsId: $id})-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
+        `MATCH (seed:Artist {discogsId: $id})-[:${credits}]->(r:Release)
+         WHERE ${releaseAllowed("r", filters)}
          WITH DISTINCT r
          ORDER BY coalesce(r.year, 0) DESC, r.discogsId
          LIMIT ${take}
@@ -542,14 +558,15 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
       ), "release");
     } else if (seed.type === "label") {
       catalog.bridged = bridges(await session.run(
-        `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[:PRIMARY_ON|APPEARS_ON|REMIXED]-(a:Artist)
-         WHERE ${listed("a")}
+        `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[:${credits}]-(a:Artist)
+         WHERE ${listed("a")} AND ${releaseAllowed("r", filters)}
          WITH l, a, count(DISTINCT r) AS releases
          ORDER BY releases DESC, a.name
          LIMIT ${take}
          CALL {
            WITH l, a
-           MATCH (l)-[:ISSUED]->(bridge:Release)<-[:PRIMARY_ON|APPEARS_ON|REMIXED]-(a)
+           MATCH (l)-[:ISSUED]->(bridge:Release)<-[:${credits}]-(a)
+           WHERE ${releaseAllowed("bridge", filters)}
            RETURN bridge.discogsId AS releaseId, bridge.title AS releaseName, bridge.year AS releaseYear
            ORDER BY coalesce(bridge.year, 0) DESC, bridge.discogsId
            LIMIT 1
@@ -560,6 +577,7 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
       ), "artist");
       catalog.releases = pieces(await session.run(
         `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)
+         WHERE ${releaseAllowed("r", filters)}
          WITH DISTINCT r
          ORDER BY coalesce(r.year, 0) DESC, r.discogsId
          LIMIT ${take}
@@ -568,7 +586,7 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
       ), "release");
     } else {
       const artists = await session.run(
-        `MATCH (a:Artist)-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release {discogsId: $id})
+        `MATCH (a:Artist)-[:${credits}]->(r:Release {discogsId: $id})
          WHERE ${listed("a")}
          RETURN DISTINCT a.discogsId AS id, a.name AS name`,
         { id: seed.id },

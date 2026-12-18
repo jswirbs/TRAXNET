@@ -1,4 +1,5 @@
 import { asNumber, asString, asStrings, withSession } from "../shared/db.js";
+import { FILTERS_ALL, creditTypes, releaseAllowed, type GraphFilters } from "../shared/filters.js";
 import { catalog } from "./cypher.js";
 import { attachGraphExtras } from "./graph.js";
 import type { EntityType, GraphLink, GraphLinkKind, GraphNode, GraphPayload, Seed } from "../shared/types.js";
@@ -13,16 +14,21 @@ export type Neighbor = { type: EntityType; id: number; name: string; year: numbe
  * An artist or label leads with its closest catalog neighbors, then recent releases.
  * A release leads with credited artists, then the labels that issued it.
  */
-export async function expandAround(focus: Seed, present: Seed[], limit: number): Promise<GraphPayload> {
+export async function expandAround(
+  focus: Seed,
+  present: Seed[],
+  limit: number,
+  filters: GraphFilters = FILTERS_ALL,
+): Promise<GraphPayload> {
   const exclude = idsByType(present, focus);
-  const picked = await pickNeighbors(focus, exclude, limit);
+  const picked = await pickNeighbors(focus, exclude, limit, filters);
   if (picked.length === 0) return { nodes: [], links: [] };
 
   const fresh = new Set(picked.map((node) => key(node.type, node.id)));
   const artists = unique([...exclude.artist, ...idsOf(picked, "artist")]);
   const labels = unique([...exclude.label, ...idsOf(picked, "label")]);
   const releases = unique([...exclude.release, ...idsOf(picked, "release")]);
-  const links = await linksTouching(artists, labels, releases, fresh);
+  const links = await linksTouching(artists, labels, releases, fresh, filters);
   const nodes: GraphNode[] = picked.map((node) => ({
     id: key(node.type, node.id),
     entityType: node.type,
@@ -65,34 +71,39 @@ export function composeCluster(
   return chosen;
 }
 
-async function pickNeighbors(focus: Seed, exclude: Record<EntityType, number[]>, limit: number): Promise<Neighbor[]> {
+async function pickNeighbors(
+  focus: Seed,
+  exclude: Record<EntityType, number[]>,
+  limit: number,
+  filters: GraphFilters,
+): Promise<Neighbor[]> {
   if (focus.type === "release") {
     const [artists, labels] = await Promise.all([
-      releaseArtists(focus.id, exclude.artist, limit),
+      releaseArtists(focus.id, exclude.artist, limit, filters),
       releaseLabels(focus.id, exclude.label, limit),
     ]);
     return composeCluster(artists, () => null, labels, limit);
   }
   if (focus.type === "label") {
     const [artists, releases] = await Promise.all([
-      labelArtists(focus.id, exclude.artist, limit),
-      labelReleases(focus.id, exclude.release, limit),
+      labelArtists(focus.id, exclude.artist, limit, filters),
+      labelReleases(focus.id, exclude.release, limit, filters),
     ]);
     const head = artists.slice(0, CLUSTER_SLOTS);
     const [linked, bridges] = await Promise.all([
-      artistsOnDrawnReleases(focus.id, head.map((artist) => artist.id), exclude.release),
-      bridgeReleasesForArtists(focus.id, head.map((artist) => artist.id), exclude.release),
+      artistsOnDrawnReleases(focus.id, head.map((artist) => artist.id), exclude.release, filters),
+      bridgeReleasesForArtists(focus.id, head.map((artist) => artist.id), exclude.release, filters),
     ]);
     return composeCluster(artists, (artist) => (linked.has(artist.id) ? null : bridges.get(artist.id) ?? null), releases, limit);
   }
   const [labels, releases] = await Promise.all([
-    artistLabels(focus.id, exclude.label, limit),
-    artistReleases(focus.id, exclude.release, limit),
+    artistLabels(focus.id, exclude.label, limit, filters),
+    artistReleases(focus.id, exclude.release, limit, filters),
   ]);
   const head = labels.slice(0, CLUSTER_SLOTS);
   const [linked, bridges] = await Promise.all([
     labelsOnDrawnReleases(head.map((label) => label.id), exclude.release),
-    bridgeReleasesForLabels(focus.id, head.map((label) => label.id), exclude.release),
+    bridgeReleasesForLabels(focus.id, head.map((label) => label.id), exclude.release, filters),
   ]);
   return composeCluster(labels, (label) => (linked.has(label.id) ? null : bridges.get(label.id) ?? null), releases, limit);
 }
@@ -104,11 +115,11 @@ function idsByType(present: Seed[], focus: Seed): Record<EntityType, number[]> {
   return { artist: unique(ids.artist), label: unique(ids.label), release: unique(ids.release) };
 }
 
-async function artistLabels(id: number, exclude: number[], limit: number): Promise<Neighbor[]> {
+async function artistLabels(id: number, exclude: number[], limit: number, filters: GraphFilters): Promise<Neighbor[]> {
   return neighbors(
     "label",
-    `MATCH (seed:Artist {discogsId: $id})-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)<-[:ISSUED]-(l:Label)
-     WHERE ${catalog("l")} AND NOT l.discogsId IN $exclude
+    `MATCH (seed:Artist {discogsId: $id})-[:${creditTypes(filters)}]->(r:Release)<-[:ISSUED]-(l:Label)
+     WHERE ${catalog("l")} AND NOT l.discogsId IN $exclude AND ${releaseAllowed("r", filters)}
      WITH l, count(DISTINCT r) AS releases, max(r.year) AS year
      RETURN l.discogsId AS id, l.name AS name, year
      ORDER BY releases DESC, coalesce(year, 0) DESC, l.discogsId
@@ -117,11 +128,11 @@ async function artistLabels(id: number, exclude: number[], limit: number): Promi
   );
 }
 
-async function artistReleases(id: number, exclude: number[], limit: number): Promise<Neighbor[]> {
+async function artistReleases(id: number, exclude: number[], limit: number, filters: GraphFilters): Promise<Neighbor[]> {
   return neighbors(
     "release",
-    `MATCH (seed:Artist {discogsId: $id})-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
-     WHERE NOT r.discogsId IN $exclude
+    `MATCH (seed:Artist {discogsId: $id})-[:${creditTypes(filters)}]->(r:Release)
+     WHERE NOT r.discogsId IN $exclude AND ${releaseAllowed("r", filters)}
      WITH DISTINCT r
      ORDER BY coalesce(r.year, 0) DESC, r.discogsId
      RETURN r.discogsId AS id, r.title AS name, r.year AS year
@@ -130,11 +141,11 @@ async function artistReleases(id: number, exclude: number[], limit: number): Pro
   );
 }
 
-async function labelArtists(id: number, exclude: number[], limit: number): Promise<Neighbor[]> {
+async function labelArtists(id: number, exclude: number[], limit: number, filters: GraphFilters): Promise<Neighbor[]> {
   return neighbors(
     "artist",
-    `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[:PRIMARY_ON|APPEARS_ON|REMIXED]-(a:Artist)
-     WHERE ${catalog("a")} AND NOT a.discogsId IN $exclude
+    `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[:${creditTypes(filters)}]-(a:Artist)
+     WHERE ${catalog("a")} AND NOT a.discogsId IN $exclude AND ${releaseAllowed("r", filters)}
      WITH a, count(DISTINCT r) AS releases, max(r.year) AS year
      RETURN a.discogsId AS id, a.name AS name, year
      ORDER BY releases DESC, coalesce(year, 0) DESC, a.discogsId
@@ -143,11 +154,11 @@ async function labelArtists(id: number, exclude: number[], limit: number): Promi
   );
 }
 
-async function labelReleases(id: number, exclude: number[], limit: number): Promise<Neighbor[]> {
+async function labelReleases(id: number, exclude: number[], limit: number, filters: GraphFilters): Promise<Neighbor[]> {
   return neighbors(
     "release",
     `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)
-     WHERE NOT r.discogsId IN $exclude
+     WHERE NOT r.discogsId IN $exclude AND ${releaseAllowed("r", filters)}
      RETURN r.discogsId AS id, r.title AS name, r.year AS year
      ORDER BY coalesce(r.year, 0) DESC, r.discogsId
      LIMIT $limit`,
@@ -155,10 +166,10 @@ async function labelReleases(id: number, exclude: number[], limit: number): Prom
   );
 }
 
-async function releaseArtists(id: number, exclude: number[], limit: number): Promise<Neighbor[]> {
+async function releaseArtists(id: number, exclude: number[], limit: number, filters: GraphFilters): Promise<Neighbor[]> {
   return neighbors(
     "artist",
-    `MATCH (a:Artist)-[c:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release {discogsId: $id})
+    `MATCH (a:Artist)-[c:${creditTypes(filters)}]->(r:Release {discogsId: $id})
      WHERE ${catalog("a")} AND NOT a.discogsId IN $exclude
      WITH a, collect(DISTINCT type(c)) AS credits
      RETURN a.discogsId AS id, a.name AS name, null AS year,
@@ -180,22 +191,32 @@ async function labelsOnDrawnReleases(labelIds: number[], releaseIds: number[]): 
   return idSet(records);
 }
 
-async function artistsOnDrawnReleases(labelId: number, artistIds: number[], releaseIds: number[]): Promise<Set<number>> {
+async function artistsOnDrawnReleases(
+  labelId: number,
+  artistIds: number[],
+  releaseIds: number[],
+  filters: GraphFilters,
+): Promise<Set<number>> {
   if (artistIds.length === 0 || releaseIds.length === 0) return new Set();
   const records = await run(
-    `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[:PRIMARY_ON|APPEARS_ON|REMIXED]-(a:Artist)
-     WHERE a.discogsId IN $artists AND r.discogsId IN $releases
+    `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[:${creditTypes(filters)}]-(a:Artist)
+     WHERE a.discogsId IN $artists AND r.discogsId IN $releases AND ${releaseAllowed("r", filters)}
      RETURN DISTINCT a.discogsId AS id`,
     { id: labelId, artists: artistIds, releases: releaseIds },
   );
   return idSet(records);
 }
 
-async function bridgeReleasesForLabels(artistId: number, labelIds: number[], exclude: number[]): Promise<Map<number, Neighbor>> {
+async function bridgeReleasesForLabels(
+  artistId: number,
+  labelIds: number[],
+  exclude: number[],
+  filters: GraphFilters,
+): Promise<Map<number, Neighbor>> {
   if (labelIds.length === 0) return new Map();
   const records = await run(
-    `MATCH (seed:Artist {discogsId: $id})-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)<-[:ISSUED]-(l:Label)
-     WHERE l.discogsId IN $labels AND NOT r.discogsId IN $exclude
+    `MATCH (seed:Artist {discogsId: $id})-[:${creditTypes(filters)}]->(r:Release)<-[:ISSUED]-(l:Label)
+     WHERE l.discogsId IN $labels AND NOT r.discogsId IN $exclude AND ${releaseAllowed("r", filters)}
      WITH l, r
      ORDER BY coalesce(r.year, 0) DESC, r.discogsId
      WITH l, head(collect(r)) AS r
@@ -205,11 +226,16 @@ async function bridgeReleasesForLabels(artistId: number, labelIds: number[], exc
   return bridgesFrom(records);
 }
 
-async function bridgeReleasesForArtists(labelId: number, artistIds: number[], exclude: number[]): Promise<Map<number, Neighbor>> {
+async function bridgeReleasesForArtists(
+  labelId: number,
+  artistIds: number[],
+  exclude: number[],
+  filters: GraphFilters,
+): Promise<Map<number, Neighbor>> {
   if (artistIds.length === 0) return new Map();
   const records = await run(
-    `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[:PRIMARY_ON|APPEARS_ON|REMIXED]-(a:Artist)
-     WHERE a.discogsId IN $artists AND NOT r.discogsId IN $exclude
+    `MATCH (l:Label {discogsId: $id})-[:ISSUED]->(r:Release)<-[:${creditTypes(filters)}]-(a:Artist)
+     WHERE a.discogsId IN $artists AND NOT r.discogsId IN $exclude AND ${releaseAllowed("r", filters)}
      WITH a, r
      ORDER BY coalesce(r.year, 0) DESC, r.discogsId
      WITH a, head(collect(r)) AS r
@@ -266,7 +292,13 @@ async function neighbors(type: EntityType, cypher: string, params: Record<string
   return nodes;
 }
 
-async function linksTouching(artists: number[], labels: number[], releases: number[], fresh: Set<string>): Promise<GraphLink[]> {
+async function linksTouching(
+  artists: number[],
+  labels: number[],
+  releases: number[],
+  fresh: Set<string>,
+  filters: GraphFilters,
+): Promise<GraphLink[]> {
   const links: GraphLink[] = [];
   const seen = new Set<string>();
   const add = (sourceType: EntityType, sourceId: number, targetType: EntityType, targetId: number, kind: GraphLinkKind) => {
@@ -281,7 +313,7 @@ async function linksTouching(artists: number[], labels: number[], releases: numb
 
   if (artists.length > 0 && releases.length > 0) {
     const records = await run(
-      `MATCH (a:Artist)-[c:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release)
+      `MATCH (a:Artist)-[c:${creditTypes(filters)}]->(r:Release)
        WHERE a.discogsId IN $artists AND r.discogsId IN $releases
        RETURN a.discogsId AS artist, r.discogsId AS release, collect(DISTINCT type(c)) AS kinds`,
       { artists, releases },
@@ -310,7 +342,7 @@ async function linksTouching(artists: number[], labels: number[], releases: numb
     }
   }
 
-  if (artists.length > 1) {
+  if (artists.length > 1 && filters.alias) {
     const alias = await run(
       `MATCH (a:Artist)-[:ALIAS_OF]-(b:Artist)
        WHERE a.discogsId IN $artists AND b.discogsId IN $artists AND a.discogsId < b.discogsId
@@ -323,6 +355,9 @@ async function linksTouching(artists: number[], labels: number[], releases: numb
       if (left == null || right == null) continue;
       add("artist", left, "artist", right, "ALIAS_OF");
     }
+  }
+
+  if (artists.length > 1 && filters.member) {
     const members = await run(
       `MATCH (a:Artist)-[:MEMBER_OF]->(b:Artist)
        WHERE a.discogsId IN $artists AND b.discogsId IN $artists
@@ -337,7 +372,7 @@ async function linksTouching(artists: number[], labels: number[], releases: numb
     }
   }
 
-  if (labels.length > 1) {
+  if (labels.length > 1 && filters.sublabel) {
     const records = await run(
       `MATCH (child:Label)-[:SUBLABEL_OF]->(parent:Label)
        WHERE child.discogsId IN $labels AND parent.discogsId IN $labels

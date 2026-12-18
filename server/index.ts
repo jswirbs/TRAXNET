@@ -6,6 +6,7 @@ import type { EntityType, ExploreMode, ImageRequestNode, PathKind, Seed } from "
 import { expandAround } from "./expand.js";
 import { graphFor } from "./graph.js";
 import { ensureImage, fetchImages } from "./images.js";
+import { filtersFrom } from "../shared/filters.js";
 import { catalogPath, isQueryTimeout, pathAllowFrom, PathRequestError } from "./path.js";
 import { playbackFor } from "./playback.js";
 import { entityDetail, exploreRows, search, summarizeEntities } from "./queries.js";
@@ -25,7 +26,7 @@ app.post("/api/related", async (c) => {
   if (!seeds || !mode) return c.json({ error: "seeds and mode are required" }, 400);
   const limit = clampRange(body?.limit, 25, 1, MAX_NODE_CAP);
   const target = parseType(body?.target) ?? undefined;
-  return c.json(await exploreRows(seeds, mode, limit, mode === "related" ? target : undefined));
+  return c.json(await exploreRows(seeds, mode, limit, mode === "related" ? target : undefined, filtersFrom(body?.show)));
 });
 
 app.post("/api/path", async (c) => {
@@ -51,7 +52,7 @@ app.post("/api/graph", async (c) => {
   if (!seeds || !mode) return c.json({ error: "seeds and mode are required" }, 400);
   const nodeCap = clampRange(body?.nodeCap, DEFAULT_NODE_CAP, MIN_NODE_CAP, MAX_NODE_CAP);
   const target = parseType(body?.target) ?? undefined;
-  return c.json(await graphFor(seeds, mode, nodeCap, mode === "related" ? target : undefined));
+  return c.json(await graphFor(seeds, mode, nodeCap, mode === "related" ? target : undefined, filtersFrom(body?.show)));
 });
 
 app.post("/api/expand", async (c) => {
@@ -63,7 +64,7 @@ app.post("/api/expand", async (c) => {
     return c.json({ error: "type, id, and present are required" }, 400);
   }
   const limit = clampRange(body?.limit, 8, 1, 12);
-  return c.json(await expandAround({ type, id }, present, limit));
+  return c.json(await expandAround({ type, id }, present, limit, filtersFrom(body?.show)));
 });
 
 app.get("/api/entities/summary", async (c) => {

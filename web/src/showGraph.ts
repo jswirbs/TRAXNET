@@ -1,48 +1,45 @@
 import { keepSeedComponent } from "../../shared/connected";
-import type { EntityType, GraphLink, GraphLinkKind, GraphNode, GraphPayload, RelatedRow } from "../../shared/types";
+import { FILTERS_ALL, filtersFrom, type GraphFilters } from "../../shared/filters";
+import type { GraphLink, GraphLinkKind, GraphNode, GraphPayload, RelatedRow } from "../../shared/types";
 
-export type GraphShow = Record<EntityType | "alias" | "member" | "sublabel" | "remix" | "compilation", boolean>;
+export type GraphShow = GraphFilters;
 
 export type ShownLink = GraphLink & { note?: string };
 
 export const SHOW_PREF = "traxnet-graph-types";
 
-export const DEFAULT_SHOW: GraphShow = {
-  artist: true,
-  label: true,
-  release: true,
-  alias: true,
-  member: true,
-  sublabel: true,
-  remix: true,
-  compilation: true,
-};
+export const DEFAULT_SHOW: GraphShow = FILTERS_ALL;
 
 export function showLimited(show: GraphShow): boolean {
   return (Object.keys(DEFAULT_SHOW) as (keyof GraphShow)[]).some((key) => !show[key]);
 }
 
-export const SHOW_FIELDS: { key: keyof GraphShow; label: string; parent?: keyof GraphShow }[] = [
-  { key: "artist", label: "artists" },
-  { key: "alias", label: "aliases", parent: "artist" },
-  { key: "member", label: "group memberships", parent: "artist" },
-  { key: "label", label: "labels" },
-  { key: "sublabel", label: "sublabels", parent: "label" },
-  { key: "release", label: "releases" },
-  { key: "remix", label: "remixes", parent: "release" },
-  { key: "compilation", label: "compilations", parent: "release" },
+export const FILTER_SECTIONS: { heading: string; fields: { key: keyof GraphShow; label: string }[] }[] = [
+  {
+    heading: "Artists",
+    fields: [
+      { key: "alias", label: "aliases" },
+      { key: "member", label: "group memberships" },
+    ],
+  },
+  {
+    heading: "Labels",
+    fields: [{ key: "sublabel", label: "sublabels" }],
+  },
+  {
+    heading: "Releases",
+    fields: [
+      { key: "remix", label: "remixes" },
+      { key: "compilation", label: "compilations" },
+    ],
+  },
 ];
 
 export function parseShow(raw: string): GraphShow | null {
   try {
-    const value = JSON.parse(raw) as Partial<GraphShow>;
+    const value = JSON.parse(raw) as unknown;
     if (!value || typeof value !== "object") return null;
-    const show = { ...DEFAULT_SHOW };
-    for (const key of Object.keys(DEFAULT_SHOW) as (keyof GraphShow)[]) {
-      if (value[key] === false) show[key] = false;
-      else if (value[key] === true) show[key] = true;
-    }
-    return show;
+    return filtersFrom(value);
   } catch {
     return null;
   }
@@ -68,13 +65,13 @@ export function withoutNodes(payload: GraphPayload | null, removed: ReadonlySet<
 }
 
 /**
- * Explore graph after the show toggles.
+ * Explore graph after the filters.
  * A remix or compilation release stays when a primary credit or a similarity edge remains.
  * Issuing the release does not keep it. An alias or membership edge folds into a similarity label.
  */
 export function showGraph(payload: GraphPayload | null, show: GraphShow): { nodes: GraphNode[]; links: ShownLink[] } {
   if (!payload) return { nodes: [], links: [] };
-  let nodes = payload.nodes.filter((node) => node.seed || show[node.entityType]);
+  let nodes = payload.nodes;
   const hiddenIdentity = identityHidden(nodes, payload.links, show);
   const hiddenSublabel = sublabelHidden(nodes, payload.links, show);
   nodes = nodes.filter((node) => !hiddenIdentity.has(node.id) && !hiddenSublabel.has(node.id));
@@ -84,7 +81,7 @@ export function showGraph(payload: GraphPayload | null, show: GraphShow): { node
   );
   nodes = nodes.filter((node) => !hiddenReleases.has(node.id));
   const kept = new Set(nodes.map((node) => node.id));
-  const links = annotate(payload.links.filter((link) => kept.has(link.source) && kept.has(link.target)));
+  const links = annotate(payload.links.filter((link) => kept.has(link.source) && kept.has(link.target) && linkOpen(link, show)));
   return keepSeedComponent(nodes, links);
 }
 
@@ -113,7 +110,6 @@ export function keepRow(row: RelatedRow, graph: GraphPayload | null, shown: Set<
   const id = `${row.type}:${row.id}`;
   const drawn = graph?.nodes.find((node) => node.id === id);
   if (drawn?.seed) return shown?.has(id) ?? true;
-  if (!show[row.type]) return false;
   if (graph?.nodes.some((node) => node.id === id)) return shown?.has(id) ?? false;
   if (row.link === "alias" && !show.alias) return false;
   if (row.link === "member" && !show.member) return false;
@@ -121,6 +117,15 @@ export function keepRow(row: RelatedRow, graph: GraphPayload | null, shown: Set<
   if (row.via === "remix" && !show.remix) return false;
   if (row.via === "compilation" && !show.compilation) return false;
   if (row.via === "remix-compilation" && !show.remix && !show.compilation) return false;
+  return true;
+}
+
+function linkOpen(link: GraphLink, show: GraphShow): boolean {
+  if (link.kind === "REMIXED") return show.remix;
+  if (link.kind === "APPEARS_ON") return show.compilation;
+  if (link.kind === "ALIAS_OF") return show.alias;
+  if (link.kind === "MEMBER_OF") return show.member;
+  if (link.kind === "SUBLABEL_OF") return show.sublabel;
   return true;
 }
 

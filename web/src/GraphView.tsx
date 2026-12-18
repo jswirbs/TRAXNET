@@ -9,7 +9,7 @@ import { EMPTY_GROWTH, type GraphGrowth } from "./cache";
 import { orbGravity } from "./cursor";
 import { DEFAULT_NODE_CAP, MAX_NODE_CAP, MIN_NODE_CAP } from "../../shared/constants";
 import type { EntityType, ExploreMode, GraphLink, GraphNode, GraphPayload } from "../../shared/types";
-import { DEFAULT_SHOW, SHOW_FIELDS, SHOW_PREF, mergeGraph, parseShow, serializeShow, showGraph, withoutNodes, type GraphShow, type ShownLink } from "./showGraph";
+import { DEFAULT_SHOW, FILTER_SECTIONS, SHOW_PREF, mergeGraph, parseShow, serializeShow, showGraph, withoutNodes, type GraphShow, type ShownLink } from "./showGraph";
 import { openSeedChain, pointPastNeighbor, proximityCenterStrength } from "./proximity";
 import { ringRadii, ringRadius, scatterRings, seatRingNode, setOnRing } from "./rings";
 import { usePref } from "./prefs";
@@ -886,7 +886,7 @@ export function GraphView({
     setExpandingId(node.id);
     try {
       const present = shown.nodes.map((item) => ({ type: item.entityType, id: item.discogsId }));
-      const added = await api.expand(node.entityType, node.discogsId, present, EXPAND_BATCH);
+      const added = await api.expand(node.entityType, node.discogsId, present, EXPAND_BATCH, show);
       // Read on the render that merges these nodes, then cleared so a later graph update does not reuse it.
       expandBeside.current = node.id;
       const exhausted = new Set(prior.exhausted);
@@ -1221,21 +1221,22 @@ export function GraphView({
               <span>Node images</span>
             </label>
             <fieldset>
-              <legend>Nodes / connections shown</legend>
-              {SHOW_FIELDS.map((field) => {
-                const locked = field.parent != null && !show[field.parent];
-                return (
-                  <label key={field.key} className={field.parent ? "show-nested" : undefined}>
-                    <input
-                      type="checkbox"
-                      checked={show[field.key]}
-                      disabled={locked}
-                      onChange={() => setShow((current) => ({ ...current, [field.key]: !current[field.key] }))}
-                    />
-                    <span className={locked ? "is-muted" : undefined}>{field.label}</span>
-                  </label>
-                );
-              })}
+              <legend>Filters</legend>
+              {FILTER_SECTIONS.map((section) => (
+                <div key={section.heading} className="filter-section">
+                  <p className="filter-heading">{section.heading}</p>
+                  {section.fields.map((field) => (
+                    <label key={field.key} className="show-nested">
+                      <input
+                        type="checkbox"
+                        checked={show[field.key]}
+                        onChange={() => setShow((current) => ({ ...current, [field.key]: !current[field.key] }))}
+                      />
+                      <span>{field.label}</span>
+                    </label>
+                  ))}
+                </div>
+              ))}
             </fieldset>
             <button type="button" className="text-button graph-settings-reset" onClick={resetSettings}>
               Reset to defaults

@@ -1,5 +1,6 @@
 import { asNumber, asString, asStrings, withSession } from "../shared/db.js";
 import { PATH_MAX_HOPS } from "../shared/constants.js";
+import { FILTERS_ALL, filtersFrom, type GraphFilters } from "../shared/filters.js";
 import type {
   EntityType,
   GraphLink,
@@ -18,40 +19,16 @@ import { joinWalks, type Walk } from "./walkJoin.js";
 
 const RELS = "ISSUED|PRIMARY_ON|APPEARS_ON|REMIXED|ALIAS_OF|SUBLABEL_OF|MEMBER_OF";
 
-export type PathAllow = {
-  artist: boolean;
-  label: boolean;
-  release: boolean;
-  alias: boolean;
-  member: boolean;
-  sublabel: boolean;
-  remix: boolean;
-  compilation: boolean;
-};
+export type PathAllow = GraphFilters;
 
-export const PATH_ALLOW_ALL: PathAllow = {
-  artist: true,
-  label: true,
-  release: true,
-  alias: true,
-  member: true,
-  sublabel: true,
-  remix: true,
-  compilation: true,
-};
+export const PATH_ALLOW_ALL: PathAllow = FILTERS_ALL;
 
 /** Missing keys stay allowed. An explicit false is the only way to close a hop. */
 export function pathAllowFrom(value: unknown): PathAllow {
-  const allow = { ...PATH_ALLOW_ALL };
-  if (!value || typeof value !== "object") return allow;
-  const record = value as Record<string, unknown>;
-  for (const key of Object.keys(allow) as (keyof PathAllow)[]) {
-    if (record[key] === false) allow[key] = false;
-  }
-  return allow;
+  return filtersFrom(value);
 }
 
-/** Edge filters apply on the hop into a stop. Node filters leave every stop in place. */
+/** A remix, alias, membership, or sublabel hop stays closed even into a stop. A compilation release stays when it is a stop. */
 export function neighborAllowed(
   kind: GraphLinkKind,
   to: { type: EntityType; id: number; compilation?: boolean },
@@ -63,9 +40,6 @@ export function neighborAllowed(
   if (kind === "MEMBER_OF" && !allow.member) return false;
   if (kind === "SUBLABEL_OF" && !allow.sublabel) return false;
   if (stops.has(`${to.type}:${to.id}`)) return true;
-  if (to.type === "artist" && !allow.artist) return false;
-  if (to.type === "label" && !allow.label) return false;
-  if (to.type === "release" && !allow.release) return false;
   if (to.compilation && !allow.compilation) return false;
   return true;
 }

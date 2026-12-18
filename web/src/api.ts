@@ -14,6 +14,7 @@ import type {
   SearchHit,
   Seed,
 } from "../../shared/types";
+import type { GraphFilters } from "../../shared/filters";
 
 export class ApiError extends Error {
   constructor(
@@ -48,12 +49,12 @@ async function apiError(response: Response): Promise<ApiError> {
 
 export const api = {
   search: (q: string) => getJson<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
-  related: (seeds: Seed[], mode: ExploreMode, limit = 25, target?: EntityType) =>
-    postJson<RelatedRow[]>("/api/related", { seeds, mode, limit, ...(target ? { target } : {}) }),
-  graph: (seeds: Seed[], mode: ExploreMode, nodeCap: number, target?: EntityType) =>
-    postJson<GraphPayload>("/api/graph", { seeds, mode, nodeCap, ...(target ? { target } : {}) }),
-  expand: (type: EntityType, id: number, present: Seed[], limit = 8) =>
-    postJson<GraphPayload>("/api/expand", { type, id, present, limit }),
+  related: (seeds: Seed[], mode: ExploreMode, limit = 25, target?: EntityType, show?: GraphFilters) =>
+    postJson<RelatedRow[]>("/api/related", { seeds, mode, limit, ...(target ? { target } : {}), ...(show ? { show } : {}) }),
+  graph: (seeds: Seed[], mode: ExploreMode, nodeCap: number, target?: EntityType, show?: GraphFilters) =>
+    postJson<GraphPayload>("/api/graph", { seeds, mode, nodeCap, ...(target ? { target } : {}), ...(show ? { show } : {}) }),
+  expand: (type: EntityType, id: number, present: Seed[], limit = 8, show?: GraphFilters) =>
+    postJson<GraphPayload>("/api/expand", { type, id, present, limit, ...(show ? { show } : {}) }),
   path: (stops: Seed[], kind: PathKind, seed: number, avoid?: string, show?: Record<string, boolean>) =>
     postJson<PathPayload>("/api/path", { stops, kind, seed, ...(avoid ? { avoid } : {}), ...(show ? { show } : {}) }),
   youtubeSearch: (q: string) => getJson<{ videoId: string | null; searchUrl: string }>(`/api/youtube-search?q=${encodeURIComponent(q)}`),
