@@ -18,6 +18,7 @@ export type FilterConfig = {
   styles: Set<string>;
   seedLabels: Set<string>;
   deniedPrefixes: string[];
+  deniedLabelIds: number[];
 };
 
 export function loadFilterConfig(root = process.cwd()): FilterConfig {
@@ -27,11 +28,24 @@ export function loadFilterConfig(root = process.cwd()): FilterConfig {
       .map((line) => line.trim())
       .filter((line) => line.length > 0 && !line.startsWith("#"));
 
+  const denied = parseDenylist(readLines("denylist-labels.txt"));
   return {
     styles: new Set(readLines("styles.txt").map((line) => line.toLowerCase())),
     seedLabels: new Set(readLines("seed-labels.txt").map((line) => line.toLowerCase())),
-    deniedPrefixes: readLines("denylist-labels.txt").map((line) => line.toLowerCase()),
+    deniedPrefixes: denied.prefixes,
+    deniedLabelIds: denied.ids,
   };
+}
+
+/** A numeric denylist line is a Discogs id. Anything else is a name prefix. */
+export function parseDenylist(lines: readonly string[]): { prefixes: string[]; ids: number[] } {
+  const prefixes: string[] = [];
+  const ids: number[] = [];
+  for (const line of lines) {
+    if (/^\d+$/.test(line)) ids.push(Number(line));
+    else prefixes.push(line.toLowerCase());
+  }
+  return { prefixes, ids };
 }
 
 /** A denylist prefix matches the whole name, or that name followed by a space or "(". */
@@ -40,6 +54,14 @@ export function isDeniedLabel(name: string, prefixes: readonly string[]): boolea
   return prefixes.some(
     (prefix) => normalized === prefix || normalized.startsWith(`${prefix} `) || normalized.startsWith(`${prefix}(`),
   );
+}
+
+/** Name prefixes, plus filing-page ids whose name is blank and so cannot match a prefix. */
+export function isDeniedLabelRecord(
+  label: { discogsId: number; name: string },
+  config: Pick<FilterConfig, "deniedPrefixes" | "deniedLabelIds">,
+): boolean {
+  return config.deniedLabelIds.includes(label.discogsId) || isDeniedLabel(label.name, config.deniedPrefixes);
 }
 
 /** Cypher boolean for the same rule. `$prefixes` are already lowercase. */

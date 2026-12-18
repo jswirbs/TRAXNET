@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ReleaseRecord } from "./records.js";
-import { creditRole, deniedNameCypher, isDeniedLabel, keepRelease, yearFrom, type FilterConfig } from "./filter.js";
+import { creditRole, deniedNameCypher, isDeniedLabel, isDeniedLabelRecord, keepRelease, loadFilterConfig, parseDenylist, yearFrom, type FilterConfig } from "./filter.js";
 
 const config: FilterConfig = {
   styles: new Set(["house", "techno"]),
   seedLabels: new Set(["workshop"]),
   deniedPrefixes: [],
+  deniedLabelIds: [],
 };
 
 function release(partial: Partial<ReleaseRecord>): ReleaseRecord {
@@ -49,6 +50,14 @@ test("keepRelease keeps styled electronic releases and seed labels", () => {
     true,
   );
   assert.equal(keepRelease(release({ status: "Deleted", genres: ["Electronic"], styles: ["House"] }), config), false);
+});
+
+test("a numeric denylist line is an id, and the checked-in list drops the blank DO NOT USE sink", () => {
+  assert.deepEqual(parseDenylist(["Not On Label", "212"]), { prefixes: ["not on label"], ids: [212] });
+  const loaded = loadFilterConfig();
+  assert.equal(isDeniedLabelRecord({ discogsId: 212, name: "" }, loaded), true);
+  assert.equal(isDeniedLabelRecord({ discogsId: 931123, name: "Do Not Use Records" }, loaded), false);
+  assert.equal(isDeniedLabelRecord({ discogsId: 1, name: "Not On Label (Priori (2) Self-released)" }, loaded), true);
 });
 
 test("isDeniedLabel matches a prefix exactly or with a following space or parenthesis", () => {

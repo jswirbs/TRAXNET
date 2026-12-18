@@ -1,1 +1,6 @@
+# Name prefixes. A line matches that name, or the same name followed by a space or "(".
 Not On Label
+
+# Discogs ids. 212 has a blank name and the profile "DO NOT USE." It is the parent of unrelated labels.
+# Do not add the words "DO NOT USE": that also matches the real label "Do Not Use Records".
+212

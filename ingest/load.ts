@@ -5,7 +5,7 @@ import path from "node:path";
 import { createGunzip } from "node:zlib";
 import { Readable } from "node:stream";
 import neo4j, { type Transaction } from "neo4j-driver";
-import { BRIDGE_ARTIST_IDS, creditRole, deniedNameCypher, isCompilation, isDeniedLabel, keepRelease, loadFilterConfig, yearFrom, type FilterConfig } from "./filter.js";
+import { BRIDGE_ARTIST_IDS, creditRole, deniedNameCypher, isCompilation, isDeniedLabelRecord, keepRelease, loadFilterConfig, yearFrom, type FilterConfig } from "./filter.js";
 import { parseDiscogs } from "./parse.js";
 import type { ArtistRecord, LabelRecord, ReleaseRecord } from "./records.js";
 import { closeDriver, waitForNeo4j, withSession, write } from "../shared/db.js";
@@ -262,7 +262,7 @@ async function writeLabelChunk(rows: LabelRecord[], config: FilterConfig): Promi
           dataQuality: label.dataQuality,
           urls: label.urls,
           imageCount: label.imageCount,
-          denied: isDeniedLabel(label.name, config.deniedPrefixes),
+          denied: isDeniedLabelRecord(label, config),
         })),
       },
     );
@@ -660,12 +660,12 @@ function integerOf(value: unknown): number | null {
 async function markDeniedLabels(config: FilterConfig): Promise<void> {
   await runAutocommit(
     `MATCH (l:Label)
-     WHERE ${deniedNameCypher("toLower(l.name)")}
+     WHERE l.discogsId IN $ids OR ${deniedNameCypher("toLower(l.name)")}
      CALL {
        WITH l
        SET l.denied = true
      } IN TRANSACTIONS OF 1000 ROWS`,
-    { prefixes: config.deniedPrefixes },
+    { prefixes: config.deniedPrefixes, ids: config.deniedLabelIds },
   );
 }
 
