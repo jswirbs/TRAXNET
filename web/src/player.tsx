@@ -50,6 +50,8 @@ export type Playable = {
   searchQuery: string;
   /** Hop this row plays, so the path graph can pulse that edge. */
   hopIndex?: number;
+  /** Walk this hop belongs to. A later path must not reuse the index. */
+  routeId?: string;
 };
 
 type QueueActivity = {

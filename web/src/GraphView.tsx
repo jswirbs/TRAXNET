@@ -14,6 +14,7 @@ import { openSeedChain, pointPastNeighbor, proximityCenterStrength } from "./pro
 import { ringRadii, ringRadius, scatterRings, seatRingNode, setOnRing } from "./rings";
 import { usePref } from "./prefs";
 import { EntityPlayButton } from "./EntityPlay";
+import { pathHopForRoute, pathRouteId } from "./pathRoute";
 import { PATH_SOURCE, usePlayer } from "./player";
 import { NodeContextMenu, placeNodeMenu, type NodeMenuState } from "./nodeMenu";
 import { Popover } from "./Popover";
@@ -322,8 +323,11 @@ export function GraphView({
   const layoutRef = useRef(activeLayout);
   layoutRef.current = activeLayout;
   // The path playlist pulses the hop for the current row. Play on an entity uses the node glow.
+  // The hop index belongs to the walk that built the queue. A new path reuses those indexes.
   const pathPlaylist = activeLayout === "path" && session?.source === PATH_SOURCE;
-  const pathHop = pathPlaylist && session ? session.queue[session.index]?.hopIndex : undefined;
+  const pathTrack = pathPlaylist && session ? session.queue[session.index] : undefined;
+  const routeId = layout === "path" && payload ? pathRouteId(payload.nodes) : "";
+  const pathHop = pathHopForRoute(pathTrack, routeId);
   const linkActive = pathHop != null;
   const nodeActive = session != null && !pathPlaylist;
   const auraRunning = session != null && !session.paused && (nodeActive || linkActive);
@@ -346,6 +350,7 @@ export function GraphView({
     Math.abs(aura.current.presence - (nodeActive || linkActive ? 1 : 0)) > 0.015 ||
     Math.abs(aura.current.glow - (nodeActive ? 1 : 0)) > 0.015;
   if (linkActive && pathHop != null) nowPlaying.current.link = { hopIndex: pathHop };
+  else if (pathTrack?.routeId && pathTrack.routeId !== routeId) nowPlaying.current.link = null;
   else if (activeLayout !== "path" || aura.current.edge < 0.015) nowPlaying.current.link = null;
 
   const extra = layout !== "path" ? growth.extra : EMPTY_GRAPH;

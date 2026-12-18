@@ -5,6 +5,7 @@ import type { EntityType, PathKind, PathPayload, PathTrack, SearchHit } from "..
 import { api } from "./api";
 import { PlayToggle } from "./PlayToggle";
 import { warmupYouTube } from "./PathPlayer";
+import { pathRouteId } from "./pathRoute";
 import { PATH_SOURCE, usePlayback, type Playable } from "./player";
 import { usePref } from "./prefs";
 import { SearchSuggest } from "./SearchSuggest";
@@ -56,21 +57,21 @@ export function PathPanel({
   const rows = payload?.rows ?? [];
   const tracks = payload?.tracks ?? [];
   const thumbs = new Map(rows.filter((row) => row.type === "release").map((row) => [row.id, row.thumbUrl]));
-  const items = useMemo<Playable[]>(
-    () =>
-      (payload?.tracks ?? []).map((track) => ({
-        key: `${track.hopIndex}:${track.releaseId}:${track.title}`,
-        title: track.title,
-        artists: track.artistName?.trim() ? [{ id: track.artistId, name: track.artistName }] : [],
-        releaseId: track.releaseId,
-        releaseName: track.releaseName,
-        meta: [track.position, track.duration].filter(Boolean).join(" · ") || null,
-        videoSrc: track.videoSrc,
-        searchQuery: track.searchQuery,
-        hopIndex: track.hopIndex,
-      })),
-    [payload],
-  );
+  const items = useMemo<Playable[]>(() => {
+    const routeId = payload ? pathRouteId(payload.nodes) : "";
+    return (payload?.tracks ?? []).map((track) => ({
+      key: `${track.hopIndex}:${track.releaseId}:${track.title}`,
+      title: track.title,
+      artists: track.artistName?.trim() ? [{ id: track.artistId, name: track.artistName }] : [],
+      releaseId: track.releaseId,
+      releaseName: track.releaseName,
+      meta: [track.position, track.duration].filter(Boolean).join(" · ") || null,
+      videoSrc: track.videoSrc,
+      searchQuery: track.searchQuery,
+      hopIndex: track.hopIndex,
+      routeId,
+    }));
+  }, [payload]);
   const playback = usePlayback(PATH_SOURCE, items);
   const { session, resolving, failed, playAt } = playback;
 
