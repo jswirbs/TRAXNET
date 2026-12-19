@@ -11,7 +11,7 @@ function image(hovered: boolean): NodeHit {
     half: hovered ? half : 12,
     square: hovered,
     floor: 12,
-    buttons: hovered ? { gap, size, expand: true } : null,
+    buttons: hovered ? { gap, size } : null,
   };
 }
 
@@ -63,11 +63,11 @@ test("hover settles without flipping", () => {
     ],
     [
       { half: 20, square: true, floor: 12, buttons: null },
-      { half: 22.75, square: true, floor: 12, buttons: { gap, size, expand: true } },
+      { half: 22.75, square: true, floor: 12, buttons: { gap, size } },
     ],
     [
       { half: 10, square: false, floor: 12, buttons: null },
-      { half: 10, square: true, floor: 12, buttons: { gap, size: 11, expand: true } },
+      { half: 10, square: true, floor: 12, buttons: { gap, size: 11 } },
     ],
   ];
   for (const [rest, hovered] of cases) {

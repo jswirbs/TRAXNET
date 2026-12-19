@@ -5,7 +5,7 @@ import { ThinkingOrb } from "thinking-orbs";
 import { api } from "./api";
 import { bitmapOf, bitmapSlow, requestBitmap, revealActive, revealAmount, subscribeBitmaps } from "./bitmaps";
 import { isImagePending, onImages, reportBrokenImage, requestImages, subscribeImagePending } from "./images";
-import { EMPTY_GROWTH, type GraphGrowth } from "./cache";
+import type { GraphGrowth } from "./cache";
 import { orbGravity } from "./cursor";
 import { DEFAULT_NODE_CAP, MAX_NODE_CAP, MIN_NODE_CAP } from "../../shared/constants";
 import type { EntityType, ExploreMode, GraphLink, GraphNode, GraphPayload } from "../../shared/types";
@@ -111,7 +111,6 @@ const LAYOUT_PREF = "traxnet-graph-layout";
 const DEFAULT_LAYOUT: ExploreLayout = "proximity";
 const FADE_TAU = 110;
 const FADE_SNAP = 0.02;
-const EMPTY_GRAPH: GraphPayload = { nodes: [], links: [] };
 const PLAY_BUTTON = 22;
 // Graph units. The play button sits this far off the node, matching the label.
 const LABEL_GAP = 4;
@@ -158,8 +157,8 @@ export function GraphView({
   exploreMode,
   loading = false,
   emptyItalic = false,
-  growth = EMPTY_GROWTH,
-  growthKey = "",
+  growth,
+  growthKey,
   onGrowth,
 }: {
   payload: GraphPayload | null;
@@ -184,9 +183,9 @@ export function GraphView({
   loading?: boolean;
   emptyItalic?: boolean;
   /** Extra nodes for this graph. Held outside the view so a mode switch can bring them back. */
-  growth?: GraphGrowth;
-  growthKey?: string;
-  onGrowth?: (key: string, growth: GraphGrowth) => void;
+  growth: GraphGrowth;
+  growthKey: string;
+  onGrowth: (key: string, growth: GraphGrowth) => void;
 }) {
   const { theme } = useTheme();
   const paletteRef = useRef<ThemePalette>(readLivePalette());
@@ -353,8 +352,12 @@ export function GraphView({
   else if (pathTrack?.routeId && pathTrack.routeId !== routeId) nowPlaying.current.link = null;
   else if (activeLayout !== "path" || aura.current.edge < 0.015) nowPlaying.current.link = null;
 
-  const extra = layout !== "path" ? growth.extra : EMPTY_GRAPH;
+  const extra = growth.extra;
   const shown = useMemo(() => mergeGraph(payload, extra), [payload, extra]);
+  const pathLinkKeys = useMemo(() => {
+    if (layout !== "path" || !payload) return null;
+    return new Set(payload.links.map((link) => `${link.kind}|${link.source}|${link.target}`));
+  }, [layout, payload]);
   const projected = useMemo(() => {
     if (layout === "path") return { nodes: shown?.nodes ?? [], links: shown?.links ?? [] };
     // Removed nodes stay in the payload so expand will not fetch them again.
@@ -381,6 +384,7 @@ export function GraphView({
     // force layout treat every node as new and fly in from the origin.
     store.signature = signature;
     store.layout = activeLayout;
+    const anchors = layout === "path" ? new Set((payload?.nodes ?? []).map((node) => node.id)) : undefined;
     const adopted = adoptGraph(
       projected,
       store.cache,
@@ -389,14 +393,17 @@ export function GraphView({
       relatedType,
       exploreMode === "related",
       beside,
+      anchors,
     );
     keepPlaces.current = adopted.keepPlaces;
     // The child applies the new nodes after this render, and that update reheats at full strength.
     // Drop the centering pull first, or one tick drags the newcomers back to the origin.
-    if (adopted.keepPlaces && activeLayout === "proximity") writeStrength(asForce(ref.current?.d3Force("center")), 0);
+    if (adopted.keepPlaces && (activeLayout === "proximity" || activeLayout === "path")) {
+      writeStrength(asForce(ref.current?.d3Force("center")), 0);
+    }
     store.data = { nodes: adopted.nodes, links: adopted.links };
     return store.data;
-  }, [projected, activeLayout, relatedType, exploreMode]);
+  }, [projected, activeLayout, relatedType, exploreMode, layout, payload]);
   listedHover.current = highlightId != null && data.nodes.some((node) => node.id === highlightId) ? highlightId : null;
   nowPlaying.current.links = data.links;
   if (nodeActive && session) nowPlaying.current.nodes = playingNodeIds(session, data.links);
@@ -465,15 +472,16 @@ export function GraphView({
     const graph = ref.current;
     if (!graph) return;
     // Label repulsion is a proximity concern. Rings and the path layout space nodes on their own.
-    if (activeLayout !== "proximity") putForce(graph, "labelSpread", null);
+    if (activeLayout !== "proximity" && activeLayout !== "path") putForce(graph, "labelSpread", null);
     putForce(graph, "align", null);
-    if (activeLayout === "path") return;
+    // A plain path stays pinned. Expanded neighbors are free, and they settle with the same forces as explore.
+    if (activeLayout === "path" && data.nodes.every((node) => node.fx != null && node.fy != null)) return;
     // Rings hold their circle with a radial force. The link spring stays weak so a drag
     // can move a node; the radial force brings it back onto the ring afterward.
     const linkForce = asForce(graph.d3Force("link"));
     const chargeForce = asForce(graph.d3Force("charge"));
     const related = exploreMode === "related";
-    linkForce?.distance?.((link) => linkDistance(link, activeLayout, related));
+    linkForce?.distance?.((link) => linkDistance(link, activeLayout === "path" ? "proximity" : activeLayout, related));
     const centerForce = asForce(graph.d3Force("center"));
     if (activeLayout === "rings") {
       const radii = ringRadii(data.nodes, relatedType);
@@ -495,7 +503,7 @@ export function GraphView({
       writeStrength(linkForce, ((link: SimLink) => proximityStrength(link)) as Strength);
       writeStrength(chargeForce, -12);
       // Held nodes are pinned, but a center pull would still walk the newcomers back to the origin.
-      writeStrength(centerForce, keepPlaces.current ? 0 : proximityCenterStrength(data.nodes, data.links));
+      writeStrength(centerForce, keepPlaces.current || activeLayout === "path" ? 0 : proximityCenterStrength(data.nodes, data.links));
       putForce(graph, "radial", null);
       putForce(graph, "collide", forceCollide<DrawNode>(14));
       // A pairwise push between labels only. A stronger charge on every node would also
@@ -585,12 +593,15 @@ export function GraphView({
     return () => window.clearTimeout(soon);
   }, [activeLayout, ready, data, size.width, size.height, admitSeed]);
 
+  const pathChain = layout === "path" ? (payload?.nodes.map((node) => node.id).join("\n") ?? "") : "";
   useEffect(() => {
     if (activeLayout !== "path" || !ready || data.nodes.length === 0) return;
     const graph = ref.current;
     if (!graph) return;
-    fitPath(graph, data.nodes, size.width, size.height);
-  }, [activeLayout, ready, data, size.width, size.height]);
+    // An expand only adds nodes. Leave the camera where the path was framed.
+    const chain = new Set(pathChain.split("\n"));
+    fitPath(graph, data.nodes.filter((node) => chain.has(node.id)), size.width, size.height);
+  }, [activeLayout, ready, pathChain, size.width, size.height]);
 
   const prepareLabels = useCallback(
     (context: CanvasRenderingContext2D, scale: number) => {
@@ -747,8 +758,9 @@ export function GraphView({
     let frame = 0;
     const place = () => {
       const play = playRef.current;
+      const expand = expandRef.current;
       const graph = ref.current;
-      if (!play || !graph || node.x == null || node.y == null || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return;
+      if (!play || !expand || !graph || node.x == null || node.y == null || !Number.isFinite(node.x) || !Number.isFinite(node.y)) return;
       const point = graph.graph2ScreenCoords(node.x, node.y);
       const zoom = graph.zoom();
       const now = performance.now();
@@ -759,12 +771,9 @@ export function GraphView({
       play.style.left = `${point.x - radius - gap - PLAY_BUTTON}px`;
       play.style.top = `${point.y - PLAY_BUTTON / 2}px`;
       play.style.visibility = "visible";
-      const expand = expandRef.current;
-      if (expand) {
-        expand.style.left = `${point.x - PLAY_BUTTON / 2}px`;
-        expand.style.top = `${point.y + radius + gap}px`;
-        expand.style.visibility = "visible";
-      }
+      expand.style.left = `${point.x - PLAY_BUTTON / 2}px`;
+      expand.style.top = `${point.y + radius + gap}px`;
+      expand.style.visibility = "visible";
     };
     place();
     const tick = () => {
@@ -790,7 +799,7 @@ export function GraphView({
       half: outerHalf(node, imagesOn, progress, lift, safe),
       square: imagesOn && progress > 0.001,
       floor: NODE_HIT,
-      buttons: hovered ? { gap: LABEL_GAP, size: PLAY_BUTTON / safe, expand: layoutRef.current !== "path" } : null,
+      buttons: hovered ? { gap: LABEL_GAP, size: PLAY_BUTTON / safe } : null,
     };
   }
 
@@ -883,7 +892,7 @@ export function GraphView({
   syncHoverRef.current = syncHover;
 
   async function expandNode(node: DrawNode) {
-    if (!payload || !shown || expandingRef.current || !onGrowth) return;
+    if (!payload || !shown || expandingRef.current) return;
     if (expandSpent(growth, payload, node.id)) return;
     const key = growthKey;
     const prior = growth;
@@ -1269,8 +1278,21 @@ export function GraphView({
             autoPauseRedraw={!fading && !auraLive && !auraMoving && !blending && !picturing}
             nodeLabel={() => ""}
             linkLabel={(link) => linkPhrase(link as SimLink)}
-            linkColor={(link) => linkPaint(link as SimLink, linkPresence(link as SimLink, linkAlpha.current), paletteRef.current.ink)}
-            linkWidth={(link) => linkWidth(link as SimLink, linkPresence(link as SimLink, linkAlpha.current))}
+            linkColor={(link) =>
+              linkPaint(
+                link as SimLink,
+                linkPresence(link as SimLink, linkAlpha.current),
+                paletteRef.current.ink,
+                pathLinkKeys?.has(linkKey(link as SimLink)) ?? false,
+              )
+            }
+            linkWidth={(link) =>
+              linkWidth(
+                link as SimLink,
+                linkPresence(link as SimLink, linkAlpha.current),
+                pathLinkKeys?.has(linkKey(link as SimLink)) ?? false,
+              )
+            }
             linkCanvasObjectMode={(link) => (playingHop(link as SimLink, nowPlaying.current) ? "after" : undefined)}
             linkCanvasObject={(link, context, scale) => {
               if (playingHop(link as SimLink, nowPlaying.current)) paintEdgePulse(link as SimLink, context, scale, aura.current, paletteRef.current);
@@ -1327,7 +1349,7 @@ export function GraphView({
             <EntityPlayButton key={hoverNode.id} type={hoverNode.entityType} id={hoverNode.discogsId} name={hoverNode.name} titled />
           </div>
         )}
-        {hoverNode && ready && !loading && layout !== "path" && (
+        {hoverNode && ready && !loading && (
           <div className="graph-expand" ref={expandRef} style={{ visibility: "hidden" }}>
             <button
               type="button"
@@ -1391,6 +1413,7 @@ export function adoptGraph(
   focus?: EntityType,
   related = false,
   besideId?: string | null,
+  anchors?: ReadonlySet<string>,
 ): SimGraph & { keepPlaces: boolean } {
   const live = new Set(graph.nodes.map((node) => node.id));
   for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
@@ -1401,8 +1424,21 @@ export function adoptGraph(
     return taken.node;
   });
   let keepPlaces = false;
-  if (layout === "path") pinPath(nodes);
-  else if (layout === "rings") {
+  if (layout === "path") {
+    // The route stays pinned, the same way explore seeds do. Expanded nodes stay free.
+    const chain = anchors ? nodes.filter((node) => anchors.has(node.id)) : nodes;
+    pinPath(chain);
+    const newcomers = anchors ? nodes.filter((node) => !anchors.has(node.id)) : [];
+    if (newcomers.length > 0) {
+      for (const node of newcomers) {
+        delete node.fx;
+        delete node.fy;
+        delete node.hold;
+      }
+      placeBeside(nodes, graph.links, false, besideId, chain);
+      keepPlaces = true;
+    }
+  } else if (layout === "rings") {
     const ringPlaced = nodes.some((node) => !node.seed && Number.isFinite(node.x) && Number.isFinite(node.y));
     // Seat the whole graph when it is new. Adding or removing a node leaves the places already on screen.
     if (layoutChanged || !ringPlaced) arrange(nodes, graph.links, layout, focus, related);
@@ -2226,7 +2262,13 @@ function setStill(node: DrawNode, x: number, y: number) {
 
 // Newcomers from an expand sit beside the node that was expanded, on the open side of the
 // cloud. A link back to a seed does not pull them into the original fan.
-function placeBeside(nodes: DrawNode[], links: GraphLink[], related: boolean, besideId?: string | null) {
+function placeBeside(
+  nodes: DrawNode[],
+  links: GraphLink[],
+  related: boolean,
+  besideId?: string | null,
+  pathChain?: DrawNode[],
+) {
   const hasPoint = (node: DrawNode) => Number.isFinite(node.x) && Number.isFinite(node.y);
   const byId = new Map(nodes.map((node) => [node.id, node]));
   let pending = nodes.filter((node) => !node.seed && !hasPoint(node));
@@ -2253,11 +2295,12 @@ function placeBeside(nodes: DrawNode[], links: GraphLink[], related: boolean, be
     for (const group of byAnchor.values()) {
       const anchor = group[0]?.anchor;
       if (!anchor) continue;
-      const outward = opening(anchor, nodes);
+      const outward = pathChain ? pathOpening(anchor, pathChain) : opening(anchor, nodes);
       group.sort((a, b) => a.node.name.localeCompare(b.node.name) || a.node.id.localeCompare(b.node.id));
       group.forEach((item, index) => {
         const distance = Math.min(proximityDistance(item.link, related), 96);
-        const arc = group.length <= 1 ? 0 : Math.min(Math.PI * 1.15, ((group.length - 1) * FAN_GAP) / distance);
+        // A path fan stays on one side of the route. Explore can wrap farther around the host.
+        const arc = group.length <= 1 ? 0 : Math.min(pathChain ? Math.PI : Math.PI * 1.15, ((group.length - 1) * FAN_GAP) / distance);
         const angle = group.length === 1 ? outward : outward + (index / (group.length - 1) - 0.5) * arc;
         setStill(item.node, (anchor.x ?? 0) + Math.cos(angle) * distance, (anchor.y ?? 0) + Math.sin(angle) * distance);
       });
@@ -2268,11 +2311,18 @@ function placeBeside(nodes: DrawNode[], links: GraphLink[], related: boolean, be
   if (pending.length === 0) return;
   const fallback = (besideId ? byId.get(besideId) : undefined) ?? nodes.find(hasPoint);
   if (!fallback || !hasPoint(fallback)) return;
-  const outward = opening(fallback, nodes);
+  const outward = pathChain ? pathOpening(fallback, pathChain) : opening(fallback, nodes);
   pending.forEach((node, index) => {
     const angle = outward + (index - (pending.length - 1) / 2) * 0.45;
     setStill(node, (fallback.x ?? 0) + Math.cos(angle) * 80, (fallback.y ?? 0) + Math.sin(angle) * 80);
   });
+}
+
+/** Path nodes stagger above and below the route. Expand away from that midline. */
+function pathOpening(anchor: DrawNode, chain: DrawNode[]): number {
+  const placed = chain.filter((node) => Number.isFinite(node.y));
+  const midY = placed.length === 0 ? 0 : placed.reduce((sum, node) => sum + (node.y ?? 0), 0) / placed.length;
+  return (anchor.y ?? 0) <= midY ? -Math.PI / 2 : Math.PI / 2;
 }
 
 function preferredAnchor(
@@ -2474,16 +2524,17 @@ function linkPresence(link: SimLink, alphas: Map<string, number>): number {
   return alphas.get(linkKey(link)) ?? 1;
 }
 
-function linkPaint(link: SimLink, presence: number, ink: readonly [number, number, number]): string {
+function linkPaint(link: SimLink, presence: number, ink: readonly [number, number, number], path = false): string {
   // Similar links stay darker than the other edges, short of the label ink.
-  const full = link.kind === "SIMILAR" ? 0.72 : 0.35;
+  // The route itself sits between those two, so expanded neighbors stay quieter.
+  const full = link.kind === "SIMILAR" ? 0.72 : path ? 0.56 : 0.35;
   const opacity = 0.05 + (full - 0.05) * presence;
   const [r, g, b] = ink;
   return `rgba(${r},${g},${b},${opacity})`;
 }
 
-function linkWidth(link: SimLink, presence: number): number {
-  const full = link.kind === "SIMILAR" ? 1.5 : 0.7;
+function linkWidth(link: SimLink, presence: number, path = false): number {
+  const full = link.kind === "SIMILAR" ? 1.5 : path ? 1.05 : 0.7;
   return 0.4 + (full - 0.4) * presence;
 }
 

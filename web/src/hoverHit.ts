@@ -11,7 +11,7 @@ export type NodeHit = {
   /** Disc that stays under the picture so a small node is easy to point at. */
   floor: number;
   /** Play and expand strips. Present only while this node is already hovered. */
-  buttons: { gap: number; size: number; expand: boolean } | null;
+  buttons: { gap: number; size: number } | null;
 };
 
 // The body, then the strips that reach the buttons. The floor disc is included
@@ -23,9 +23,9 @@ export function hitParts(hit: NodeHit, floor: boolean): HitPart[] {
   if (floor && hit.square && hit.floor > 0) parts.push({ kind: "circle", r: hit.floor });
   const buttons = hit.buttons;
   if (buttons) {
-    const { gap, size, expand } = buttons;
+    const { gap, size } = buttons;
     parts.push({ kind: "rect", x: -hit.half - gap - size, y: -size / 2, w: gap + size, h: size });
-    if (expand) parts.push({ kind: "rect", x: -size / 2, y: hit.half, w: size, h: gap + size });
+    parts.push({ kind: "rect", x: -size / 2, y: hit.half, w: size, h: gap + size });
   }
   return parts;
 }

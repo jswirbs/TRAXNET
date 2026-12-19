@@ -155,6 +155,7 @@ export function App() {
   const [rows, setRows] = useState<RelatedRow[]>([]);
   const [graph, setGraph] = useState<GraphPayload | null>(null);
   const [growth, setGrowth] = useState<GraphGrowth>(EMPTY_GROWTH);
+  const [pathGrowth, setPathGrowth] = useState<GraphGrowth>(EMPTY_GROWTH);
   const [exploreError, setExploreError] = useState<string | null>(null);
   const [exploreLoading, setExploreLoading] = useState(false);
   const [nodeCap, setNodeCap] = usePref("traxnet-node-cap", DEFAULT_NODE_CAP, parseNodeCap, (value) => String(value));
@@ -183,12 +184,14 @@ export function App() {
   graphRef.current = graph;
   const growthRef = useRef(growth);
   growthRef.current = growth;
+  const pathKeyRef = useRef("");
   // Seeds whose neighborhood is already on screen, and the key that drew it.
   // An added seed joins that graph. A new view or cap still replaces it.
   const heldSeeds = useRef<SearchHit[]>([]);
   const heldKey = useRef("");
   const pathKey =
     nav.path.a && nav.path.b ? pathCacheKey(nav.path.a, nav.path.b, pathKind, pathSeed, pathShowKey) : "";
+  pathKeyRef.current = pathKey;
   const open = mode === "explore" ? nav.explore.open : nav.path.open;
   const openKey = `${mode}:${open ? refKey(open) : ""}`;
   // The detail effect fills this in after paint. The graph would otherwise see the
@@ -371,6 +374,11 @@ export function App() {
         return next;
       });
       setPathPayload((current) => withPathThumbs(current, byKey));
+      setPathGrowth((current) => {
+        const extra = withGraphThumbs(current.extra, byKey);
+        if (!extra || extra === current.extra) return current;
+        return { ...current, extra };
+      });
     });
   }, []);
 
@@ -668,11 +676,20 @@ export function App() {
     };
   }, [pathKey, navRef]);
 
+  useEffect(() => {
+    setPathGrowth(EMPTY_GROWTH);
+  }, [pathKey]);
+
   function rememberGrowth(key: string, next: GraphGrowth) {
     if (key !== exploreKeyRef.current) return;
     const entry = exploreCache.get(key);
     if (entry) entry.growth = next;
     setGrowth(next);
+  }
+
+  function rememberPathGrowth(key: string, next: GraphGrowth) {
+    if (key !== pathKeyRef.current) return;
+    setPathGrowth(next);
   }
 
   function removeGraphNode(node: { entityType: EntityType; discogsId: number; seed: boolean }) {
@@ -1030,6 +1047,9 @@ export function App() {
               loading={pathBusy}
               showNodeCap={false}
               layout="path"
+              growth={pathGrowth}
+              growthKey={pathKey}
+              onGrowth={rememberPathGrowth}
             />
           )}
         </section>

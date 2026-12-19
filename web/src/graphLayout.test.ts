@@ -475,3 +475,93 @@ test("a node that gains an edge to a new seed can move, and one that does not st
   assert.equal(added.x, added.fx);
   assert.equal(pinned.x, 0);
 });
+
+test("expanding a path keeps the route pinned and leaves newcomers free", () => {
+  const start = entity("artist", 1, "Basic Channel", true);
+  const mid = entity("release", 2, "Phylyps Trak");
+  const end = entity("artist", 3, "Mr. Lee", true);
+  const cache = new Map();
+  const anchors = new Set([start.id, mid.id, end.id]);
+  const first = adoptGraph(
+    {
+      nodes: [start, mid, end],
+      links: [edge(start, mid, "PRIMARY_ON"), edge(mid, end, "PRIMARY_ON")],
+    },
+    cache,
+    "path",
+    true,
+    undefined,
+    false,
+    null,
+    anchors,
+  );
+  assert.equal(first.keepPlaces, false);
+  const route = first.nodes.map((node) => ({ id: node.id, x: node.x, y: node.y, fx: node.fx, fy: node.fy }));
+  for (const node of first.nodes) {
+    assert.equal(node.fx, node.x);
+    assert.equal(node.fy, node.y);
+  }
+
+  const label = entity("label", 9, "Chain Reaction");
+  const second = adoptGraph(
+    {
+      nodes: [start, mid, end, label],
+      links: [edge(start, mid, "PRIMARY_ON"), edge(mid, end, "PRIMARY_ON"), edge(label, mid, "ISSUED")],
+    },
+    cache,
+    "path",
+    false,
+    undefined,
+    false,
+    mid.id,
+    anchors,
+  );
+  assert.equal(second.keepPlaces, true);
+  for (const before of route) {
+    const node = second.nodes.find((item) => item.id === before.id);
+    if (!node) throw new Error("missing path node");
+    assert.equal(node.x, before.x);
+    assert.equal(node.y, before.y);
+    assert.equal(node.fx, before.fx);
+    assert.equal(node.fy, before.fy);
+  }
+  const added = second.nodes.find((node) => node.id === label.id);
+  const host = second.nodes.find((node) => node.id === mid.id);
+  if (!added || !host) throw new Error("missing expand node");
+  assert.equal(added.fx, undefined);
+  assert.equal(added.fy, undefined);
+  assert.ok(dist(added, host) < 120, "expanded neighbor missed the path node");
+  assert.ok(Math.abs((added.y ?? 0) - (host.y ?? 0)) > Math.abs((added.x ?? 0) - (host.x ?? 0)), "path expand stayed beside the route");
+  assert.ok((added.y ?? 0) > (host.y ?? 0), "the lower path node did not expand below the route");
+
+  const simulation = forceSimulation(second.nodes)
+    .force(
+      "link",
+      forceLink(second.links)
+        .id((node) => (node as { id: string }).id)
+        .distance((link) => (link.kind === "ISSUED" ? 42 : 120))
+        .strength((link) => (link.kind === "ISSUED" ? 0.5 : 0.05)),
+    )
+    .force("charge", forceManyBody().strength(-12))
+    .force("center", forceCenter(0, 0).strength(0))
+    .force("collide", forceCollide(14))
+    .alpha(1)
+    .alphaDecay(0.032)
+    .stop();
+  for (let tick = 0; tick < 68; tick++) simulation.tick();
+
+  for (const before of route) {
+    const node = second.nodes.find((item) => item.id === before.id);
+    if (!node) throw new Error("missing path node");
+    assert.equal(node.x, before.x);
+    assert.equal(node.y, before.y);
+  }
+  assert.equal(added.fx, undefined);
+  releaseHolds(second.nodes);
+  for (const before of route) {
+    const node = second.nodes.find((item) => item.id === before.id);
+    if (!node) throw new Error("missing path node");
+    assert.equal(node.fx, before.fx);
+    assert.equal(node.fy, before.fy);
+  }
+});
