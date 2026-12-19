@@ -354,10 +354,17 @@ main {
   text-align: center;
 }
 
-.path-slot-body { flex: 1; min-width: 0; }
+.path-slot-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
 
 .path-slot-input {
+  flex: 1;
   width: 100%;
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -366,36 +373,78 @@ main {
   text-overflow: ellipsis;
 }
 
+.path-slot-chosen {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .path-slot-value {
   display: block;
-  width: 100%;
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
   background: none;
   text-align: left;
   cursor: text;
+  overflow: hidden;
 }
 
-.path-slot-clear {
+.path-slot-clear,
+.path-slot-walk {
   flex: none;
+  display: grid;
+  place-items: center;
   width: 22px;
   height: 22px;
-  margin-left: auto;
+  margin: 0;
   padding: 0;
   border: 0;
   background: none;
   cursor: pointer;
   line-height: 1;
   font-size: 16px;
+  color: inherit;
+}
+
+.path-slot-walk svg { width: 16px; height: 16px; display: block; }
+.path-slot-walk:disabled { opacity: 0.35; cursor: default; }
+.path-slot-scramble { cursor: default; }
+.path-slot-walking {
+  flex: 1 1 auto;
+  width: 100%;
+}
+.path-slot-walking .path-slot-value { flex: 1 1 auto; }
+.path-slot-scramble strong,
+.path-slot-scramble small { position: relative; }
+.path-slot-sizer { visibility: hidden; }
+.path-slot-live {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
 }
 
 .path-slot strong, .path-slot small { display: block; }
-.path-slot-value strong {
+.path-slot-value strong,
+.path-slot-value small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
 }
+
+.path-walk-note { margin: 8px 0 0; }
 
 .search-suggest {
   position: absolute;

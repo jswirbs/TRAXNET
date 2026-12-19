@@ -6,7 +6,7 @@ import type { EntityType, ExploreMode, ImageRequestNode, PathKind, Seed } from "
 import { expandAround } from "./expand.js";
 import { graphFor } from "./graph.js";
 import { ensureImage, fetchImages } from "./images.js";
-import { catalogPath, isQueryTimeout, pathAllowFrom, PathRequestError } from "./path.js";
+import { catalogPath, isQueryTimeout, pathAllowFrom, PathRequestError, randomWalkPath } from "./path.js";
 import { playbackFor } from "./playback.js";
 import { entityDetail, exploreRows, search, summarizeEntities } from "./queries.js";
 import { searchYouTube } from "./youtube.js";
@@ -39,6 +39,24 @@ app.post("/api/path", async (c) => {
     return c.json(await catalogPath(stops, kind, seed, avoid, pathAllowFrom(body?.show)));
   } catch (error) {
     if (error instanceof PathRequestError) return c.json({ error: error.code }, 400);
+    if (isQueryTimeout(error)) return c.json({ error: "timeout" }, 504);
+    throw error;
+  }
+});
+
+app.post("/api/path/walk", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const start = parseOneSeed(body?.start);
+  const kind = parsePathKind(body?.kind);
+  if (!start || !kind) return c.json({ error: "start and kind are required" }, 400);
+  const seed = Number.isFinite(Number(body?.seed)) ? Math.round(Number(body.seed)) : Date.now();
+  const pathSeed = Number.isFinite(Number(body?.pathSeed)) ? Math.round(Number(body.pathSeed)) : seed;
+  const avoid = parseOneSeed(body?.avoid) ?? undefined;
+  try {
+    const result = await randomWalkPath(start, seed, kind, pathSeed, pathAllowFrom(body?.show), avoid);
+    if (!result) return c.json({ error: "no_walk" }, 404);
+    return c.json(result);
+  } catch (error) {
     if (isQueryTimeout(error)) return c.json({ error: "timeout" }, 504);
     throw error;
   }
@@ -157,6 +175,15 @@ function parseSeeds(value: unknown): Seed[] | null {
 
 function parseStops(value: unknown): Seed[] | null {
   return parseSeedList(value, 2);
+}
+
+function parseOneSeed(value: unknown): Seed | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as { type?: unknown; id?: unknown };
+  const type = parseType(record.type);
+  const id = Number(record.id);
+  if (!type || !Number.isFinite(id)) return null;
+  return { type, id };
 }
 
 function parseSeedList(value: unknown, min: number): Seed[] | null {

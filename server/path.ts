@@ -8,6 +8,7 @@ import type {
   PathKind,
   PathPayload,
   RelatedRow,
+  SearchHit,
   Seed,
 } from "../shared/types.js";
 import { catalog, isCatalogNode, neoLabel } from "./cypher.js";
@@ -17,6 +18,10 @@ import { resolveSeed } from "./queries.js";
 import { joinWalks, type Walk } from "./walkJoin.js";
 
 const RELS = "ISSUED|PRIMARY_ON|APPEARS_ON|REMIXED|ALIAS_OF|SUBLABEL_OF|MEMBER_OF";
+
+/** A random walk picks a stop this many hops out. The route drawn is still shortest or random-ish. */
+const WALK_MIN_HOPS = 5;
+const WALK_MAX_HOPS = 8;
 
 export type PathAllow = {
   artist: boolean;
@@ -162,6 +167,159 @@ export async function catalogPath(
     undefined,
     unchanged || (avoid != null && signature === avoid),
   );
+}
+
+/** How many hops this seed walks. Always 5, 6, 7, or 8. The same seed walks the same length. */
+export function walkHops(seed: number): number {
+  return WALK_MIN_HOPS + mod(seed, WALK_MAX_HOPS - WALK_MIN_HOPS + 1);
+}
+
+/**
+ * The next hop. An immediate reversal is the last choice. On the final hop,
+ * a node other than the start and other than `avoid` wins when one exists.
+ * Neighbors are sorted so the seed does not depend on query order.
+ */
+export function pickWalkStep(
+  neighbors: readonly string[],
+  previous: string | null,
+  start: string,
+  avoid: string | undefined,
+  last: boolean,
+  seed: number,
+  visited?: ReadonlySet<string>,
+): string | null {
+  const unique = [...new Set(neighbors)].filter((key) => key.length > 0);
+  const forward = unique.filter((key) => key !== previous);
+  let pool = forward.length > 0 ? forward : unique;
+  if (visited) {
+    const fresh = pool.filter((key) => !visited.has(key));
+    if (fresh.length > 0) pool = fresh;
+  }
+  if (last) {
+    const clear = pool.filter((key) => key !== start && key !== avoid);
+    if (clear.length > 0) pool = clear;
+    else {
+      const offStart = pool.filter((key) => key !== start);
+      if (offStart.length > 0) pool = offStart;
+    }
+  }
+  pool.sort();
+  if (pool.length === 0) return null;
+  return pool[mod(seed, pool.length)] ?? null;
+}
+
+/** One seeded walk. Null when it cannot finish on a node other than the start or `avoid`. */
+export async function walkOnce(
+  start: string,
+  seed: number,
+  avoid: string | undefined,
+  neighborsOf: (key: string, salt: number) => Promise<readonly string[]>,
+): Promise<string | null> {
+  const hops = walkHops(seed);
+  const visited = new Set<string>([start]);
+  let current = start;
+  let previous: string | null = null;
+  for (let step = 0; step < hops; step += 1) {
+    const neighbors = await neighborsOf(current, seed + step * 131);
+    const next = pickWalkStep(neighbors, previous, start, avoid, step === hops - 1, seed + step * 997, visited);
+    if (!next || next === current) return null;
+    previous = current;
+    visited.add(next);
+    current = next;
+  }
+  if (current === start || current === avoid) return null;
+  return current;
+}
+
+type WalkChoice = { hit: SearchHit; walk: CatalogWalk };
+
+/**
+ * A stop a random walk can reach in 5–8 hops, plus the shortest route already
+ * measured to confirm that distance. `avoid` is the stop already in B.
+ */
+async function randomWalkStop(
+  start: Seed,
+  seed: number,
+  allow: PathAllow,
+  avoid?: Seed,
+): Promise<WalkChoice | null> {
+  const resolved = await resolveSeed(start);
+  const home = `${resolved.type}:${resolved.id}`;
+  let avoidKey: string | undefined;
+  if (avoid) {
+    const other = await resolveSeed(avoid);
+    const key = `${other.type}:${other.id}`;
+    if (key !== home) avoidKey = key;
+  }
+  const known = new Map<string, SearchHit>();
+  const seen = new Set<string>();
+  let best: { hit: SearchHit; walk: CatalogWalk; hops: number } | null = null;
+  for (let attempt = 0; attempt < 5 && seen.size < 3; attempt += 1) {
+    const salt = seed + attempt * 997;
+    const endKey = await walkOnce(home, salt, avoidKey, async (key, stepSalt) => {
+      const from = parseKey(key);
+      if (!from) return [];
+      const neighbors = await sampleNeighbors(from, stepSalt, allow, resolved);
+      const keys: string[] = [];
+      for (const neighbor of neighbors) {
+        const neighborKey = `${neighbor.type}:${neighbor.id}`;
+        if (neighborKey === key) continue;
+        known.set(neighborKey, neighbor);
+        keys.push(neighborKey);
+      }
+      return keys;
+    });
+    if (!endKey || seen.has(endKey)) continue;
+    const hit = known.get(endKey);
+    if (!hit) continue;
+    seen.add(endKey);
+    const pair = await shortestPair(resolved, { type: hit.type, id: hit.id }, allow);
+    const hops = pair?.links.length ?? 0;
+    if (!pair || hops < 1) continue;
+    if (hops >= WALK_MIN_HOPS && hops <= WALK_MAX_HOPS) return { hit, walk: pair };
+    if (!best || hops > best.hops) best = { hit, walk: pair, hops };
+  }
+  return best ? { hit: best.hit, walk: best.walk } : null;
+}
+
+/**
+ * The stop, and the route that should be on screen for `kind`.
+ * Shortest reuses the walk measured while choosing the stop. Random-ish runs
+ * the usual seeded detour from that same route, so the client does not search again.
+ */
+export async function randomWalkPath(
+  start: Seed,
+  walkSeed: number,
+  kind: PathKind,
+  pathSeed: number,
+  allow: PathAllow = PATH_ALLOW_ALL,
+  avoid?: Seed,
+): Promise<{ stop: SearchHit; path: PathPayload } | null> {
+  const picked = await randomWalkStop(start, walkSeed, allow, avoid);
+  if (!picked) return null;
+  const stops = [await resolveSeed(start), { type: picked.hit.type, id: picked.hit.id }];
+  if (kind !== "random") {
+    return { stop: picked.hit, path: await toPayload(picked.walk, picked.walk.links.length, stops, pathSeed) };
+  }
+  const alternate = await alternatePair(picked.walk, pathSeed, allow);
+  if (alternate.fallback) {
+    return {
+      stop: picked.hit,
+      path: await toPayload(picked.walk, picked.walk.links.length, stops, pathSeed, "shortest"),
+    };
+  }
+  return {
+    stop: picked.hit,
+    path: await toPayload(alternate.walk, picked.walk.links.length, stops, alternate.appliedSeed),
+  };
+}
+
+function parseKey(key: string): Seed | null {
+  const split = key.split(":");
+  const type = split[0];
+  const id = Number(split[1]);
+  if ((type !== "artist" && type !== "label" && type !== "release") || !Number.isFinite(id)) return null;
+  return { type, id };
 }
 
 /**
@@ -500,6 +658,81 @@ async function searchNeighbors(keys: string[]): Promise<SearchEdge[]> {
         kind: record.get("kind") as GraphLinkKind,
         startId: asNumber(record.get("startId")),
         blocked: !isCatalogNode({ bridge: record.get("bridge"), denied: record.get("denied") }),
+      },
+    ];
+  });
+}
+
+/** A seeded window of catalog neighbors. Filters match the path search, except the walk's start stays reachable. */
+async function sampleNeighbors(from: Seed, salt: number, allow: PathAllow, home: Seed): Promise<SearchHit[]> {
+  const records = await withSession(async (session) => {
+    const result = await session.run(
+      `MATCH (n)
+       WHERE n.discogsId = $id
+         AND (
+           ($type = "artist" AND n:Artist) OR
+           ($type = "label" AND n:Label) OR
+           ($type = "release" AND n:Release)
+         )
+       MATCH (n)-[rel:${RELS}]-(m)
+       WHERE m <> n
+         AND (m:Artist OR m:Label OR m:Release)
+         AND ${catalog("m")}
+         AND (
+           (type(rel) = "REMIXED" AND $remix) OR
+           (type(rel) = "ALIAS_OF" AND $alias) OR
+           (type(rel) = "MEMBER_OF" AND $member) OR
+           (type(rel) = "SUBLABEL_OF" AND $sublabel) OR
+           type(rel) IN ["ISSUED", "PRIMARY_ON", "APPEARS_ON"]
+         )
+         AND (
+           (
+             m.discogsId = $homeId AND (
+               ($homeType = "artist" AND m:Artist) OR
+               ($homeType = "label" AND m:Label) OR
+               ($homeType = "release" AND m:Release)
+             )
+           )
+           OR (
+             (NOT m:Artist OR $artist)
+             AND (NOT m:Label OR $label)
+             AND (NOT m:Release OR ($release AND ($compilation OR coalesce(m.compilation, false) = false)))
+           )
+         )
+       WITH DISTINCT m, (coalesce(m.discogsId, 0) + $salt) % 9973 AS rank, coalesce(m.discogsId, 0) AS discogsId
+       ORDER BY rank, discogsId
+       LIMIT 48
+       RETURN labels(m) AS labels, m.discogsId AS id, coalesce(m.name, m.title, "") AS name, m.thumbUrl AS thumbUrl`,
+      {
+        id: from.id,
+        type: from.type,
+        salt: mod(salt, 9973),
+        homeId: home.id,
+        homeType: home.type,
+        artist: allow.artist,
+        label: allow.label,
+        release: allow.release,
+        remix: allow.remix,
+        alias: allow.alias,
+        member: allow.member,
+        sublabel: allow.sublabel,
+        compilation: allow.compilation,
+      },
+      { timeout: 10_000 },
+    );
+    return result.records;
+  });
+  return records.flatMap((record) => {
+    const id = asNumber(record.get("id"));
+    const type = typeFromLabels(record.get("labels"));
+    if (id == null || !type) return [];
+    return [
+      {
+        type,
+        id,
+        name: asString(record.get("name")) ?? "",
+        thumbUrl: asString(record.get("thumbUrl")),
+        disambiguator: null,
       },
     ];
   });

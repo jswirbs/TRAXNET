@@ -170,6 +170,7 @@ export function App() {
   const rolling = useRef(false);
   const rollBumps = useRef(0);
   const shownPath = useRef("");
+  const walkAbort = useRef<AbortController | null>(null);
   const [pathPayload, setPathPayload] = useState<PathPayload | null>(null);
   const [pathError, setPathError] = useState<string | null>(null);
   const [pathLoading, setPathLoading] = useState(false);
@@ -513,6 +514,71 @@ export function App() {
     rolling.current = true;
     rollBumps.current = 0;
     go({ ...nav, path: { ...nav.path, kind: "random", seed: Date.now() } });
+  }
+
+  function cancelRandomWalk() {
+    walkAbort.current?.abort();
+    walkAbort.current = null;
+  }
+
+  function randomWalk(): Promise<void> {
+    const current = navRef.current;
+    const start = current.mode === "path" ? current.path.a : null;
+    if (!start) return Promise.reject("no_walk");
+    walkAbort.current?.abort();
+    const abort = new AbortController();
+    walkAbort.current = abort;
+    const startedA = refKey(start);
+    const kind = current.path.kind;
+    const pathSeed = current.path.seed;
+    const showKey = pathShowKey;
+    const avoid = current.path.b;
+    return api
+      .pathWalk(
+        { type: start.type, id: start.id },
+        Date.now(),
+        kind,
+        pathSeed,
+        avoid ? { type: avoid.type, id: avoid.id } : undefined,
+        pathShow,
+        abort.signal,
+      )
+      .then(({ stop, path }) => {
+        if (abort.signal.aborted) throw "cancelled";
+        const latest = navRef.current;
+        const readyA = latest.mode === "path" ? latest.path.a : null;
+        if (!readyA || refKey(readyA) !== startedA) return;
+        if (readyA.type === stop.type && readyA.id === stop.id) throw new Error("no_walk");
+        // The walk response already is the route for this kind and seed.
+        // Store it before B changes so the graph reads the cache instead of searching again.
+        if (latest.path.kind === kind && latest.path.seed === pathSeed) {
+          const applied = appliedSeedOf(path, pathSeed);
+          pathCache.set(pathCacheKey(readyA, stop, kind, pathSeed, showKey), path);
+          if (applied !== pathSeed) pathCache.set(pathCacheKey(readyA, stop, kind, applied, showKey), path);
+        }
+        missingRef.current = false;
+        setMissing(null);
+        setPathError(null);
+        setFocused(1);
+        navigateRef.current({
+          ...latest,
+          mode: "path",
+          path: {
+            ...latest.path,
+            b: stop,
+            open: { type: stop.type, id: stop.id },
+          },
+        });
+      })
+      .catch((reason: unknown) => {
+        if (abort.signal.aborted || reason === "cancelled") throw "cancelled";
+        if (reason instanceof ApiError) throw reason.code;
+        if (reason instanceof Error && reason.message === "no_walk") throw "no_walk";
+        throw "failed";
+      })
+      .finally(() => {
+        if (walkAbort.current === abort) walkAbort.current = null;
+      });
   }
 
   function rememberPath(payload: PathPayload, a: SearchHit, b: SearchHit, kind: string, requested: number) {
@@ -910,6 +976,8 @@ export function App() {
                 else go({ ...nav, path: { ...nav.path, kind } }, { replace: true });
               }}
               onRegenerate={rollRandom}
+              onWander={randomWalk}
+              onCancelWalk={cancelRandomWalk}
               onOpen={openDetail}
             />
           )}

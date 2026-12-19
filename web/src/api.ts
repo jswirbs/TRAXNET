@@ -30,11 +30,12 @@ async function getJson<T>(url: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
+async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!response.ok) throw await apiError(response);
   return response.json() as Promise<T>;
@@ -56,6 +57,27 @@ export const api = {
     postJson<GraphPayload>("/api/expand", { type, id, present, limit }),
   path: (stops: Seed[], kind: PathKind, seed: number, avoid?: string, show?: Record<string, boolean>) =>
     postJson<PathPayload>("/api/path", { stops, kind, seed, ...(avoid ? { avoid } : {}), ...(show ? { show } : {}) }),
+  pathWalk: (
+    start: Seed,
+    seed: number,
+    kind: PathKind,
+    pathSeed: number,
+    avoid?: Seed,
+    show?: Record<string, boolean>,
+    signal?: AbortSignal,
+  ) =>
+    postJson<{ stop: SearchHit; path: PathPayload }>(
+      "/api/path/walk",
+      {
+        start,
+        seed,
+        kind,
+        pathSeed,
+        ...(avoid ? { avoid } : {}),
+        ...(show ? { show } : {}),
+      },
+      signal,
+    ),
   youtubeSearch: (q: string) => getJson<{ videoId: string | null; searchUrl: string }>(`/api/youtube-search?q=${encodeURIComponent(q)}`),
   entity: (type: EntityType, id: number) => getJson<EntityDetail>(`/api/entities/${type}/${id}`),
   summary: (refs: Seed[]) =>
