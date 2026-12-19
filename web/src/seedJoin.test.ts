@@ -3,7 +3,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GraphPayload, SearchHit } from "../../shared/types";
 import { EMPTY_GROWTH } from "./cache";
-import { addedSeed, bakeGrowth, dropRemovedSeed, joinedSeed, mergeAddedSeed, removedSeed } from "./seedJoin";
+import {
+  addedSeed,
+  bakeGrowth,
+  capOnlyChange,
+  dropRemovedSeed,
+  joinedSeed,
+  mergeAddedSeed,
+  removedSeed,
+  sameNeighborhood,
+  withClosedSeeds,
+} from "./seedJoin";
 
 function hit(type: SearchHit["type"], id: number, name: string): SearchHit {
   return { type, id, name, thumbUrl: null, disambiguator: null };
@@ -28,6 +38,44 @@ test("a cap or view change does not join the current graph", () => {
   assert.equal(joinedSeed("connections||250|artist:1", "connections||250|artist:1,label:2", [aurora], [aurora, mutual])?.id, 2);
   assert.equal(joinedSeed("connections||250|artist:1", "connections||80|artist:1,label:2", [aurora], [aurora, mutual]), null);
   assert.equal(joinedSeed("connections||250|artist:1", "related|artist|250|artist:1,label:2", [aurora], [aurora, mutual]), null);
+});
+
+test("only a cap change keeps the same seeds and view", () => {
+  assert.equal(capOnlyChange("connections||250|artist:1", "connections||80|artist:1"), true);
+  assert.equal(capOnlyChange("related|artist|250|artist:1", "related|artist|300|artist:1"), true);
+  assert.equal(capOnlyChange("connections||250|artist:1", "connections||250|artist:1"), false);
+  assert.equal(capOnlyChange("connections||250|artist:1", "related|artist|250|artist:1"), false);
+  assert.equal(capOnlyChange("connections||250|artist:1", "connections||80|artist:1,label:2"), false);
+  assert.equal(capOnlyChange("", "connections||80|artist:1"), false);
+});
+
+test("the same pack is the same neighborhood even when order or closed seeds differ", () => {
+  const left = payload(
+    [
+      { id: "artist:1", entityType: "artist", discogsId: 1, name: "Aurora", seed: true },
+      { id: "label:2", entityType: "label", discogsId: 2, name: "Mutual", seed: false },
+    ],
+    [{ source: "artist:1", target: "label:2", kind: "ISSUED" }],
+  );
+  left.closedSeeds = ["artist:1"];
+  const right = payload(
+    [
+      { id: "label:2", entityType: "label", discogsId: 2, name: "Mutual", seed: false },
+      { id: "artist:1", entityType: "artist", discogsId: 1, name: "Aurora", seed: true },
+    ],
+    [{ source: "artist:1", target: "label:2", kind: "ISSUED" }],
+  );
+  assert.equal(sameNeighborhood(left, right), true);
+  right.nodes.push({ id: "release:3", entityType: "release", discogsId: 3, name: "Bushwick", seed: false });
+  assert.equal(sameNeighborhood(left, right), false);
+});
+
+test("closed seeds can change without replacing the drawn pack", () => {
+  const graph = payload([{ id: "artist:1", entityType: "artist", discogsId: 1, name: "Aurora", seed: true }]);
+  graph.closedSeeds = ["artist:1"];
+  assert.equal(withClosedSeeds(graph, ["artist:1"]), graph);
+  assert.deepEqual(withClosedSeeds(graph, undefined).closedSeeds, undefined);
+  assert.equal(withClosedSeeds(graph, undefined).nodes, graph.nodes);
 });
 
 test("merging a seed keeps the current node and marks it", () => {

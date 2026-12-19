@@ -11,7 +11,16 @@ import { PathPanel, pathProblemTitle } from "./PathPanel";
 import { usePref } from "./prefs";
 import { DEFAULT_SHOW, SHOW_PREF, parseShow, serializeShow } from "./showGraph";
 import { SearchSuggest } from "./SearchSuggest";
-import { bakeGrowth, dropRemovedSeed, joinedSeed, mergeAddedSeed, removedSeed } from "./seedJoin";
+import {
+  bakeGrowth,
+  capOnlyChange,
+  dropRemovedSeed,
+  joinedSeed,
+  mergeAddedSeed,
+  removedSeed,
+  sameNeighborhood,
+  withClosedSeeds,
+} from "./seedJoin";
 import { ThemeToggle } from "./theme";
 import { OverflowInput } from "./tooltip";
 import { Detail, MissingDetail, type DetailAction } from "./ui";
@@ -186,7 +195,8 @@ export function App() {
   growthRef.current = growth;
   const pathKeyRef = useRef("");
   // Seeds whose neighborhood is already on screen, and the key that drew it.
-  // An added seed joins that graph. A new view or cap still replaces it.
+  // An added seed joins that graph. A new view still replaces it.
+  // A cap change keeps the current pack until the new one is known to differ.
   const heldSeeds = useRef<SearchHit[]>([]);
   const heldKey = useRef("");
   const pathKey =
@@ -418,6 +428,33 @@ export function App() {
     }
     const joined = joinedSeed(heldKey.current, exploreKey, heldSeeds.current, seeds);
     const base = graphRef.current;
+    if (capOnlyChange(heldKey.current, exploreKey) && base && base.nodes.length > 0) {
+      let cancelled = false;
+      setExploreError(null);
+      setExploreLoading(false);
+      Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(body, exploreMode, graphCap, target)])
+        .then(([nextRows, nextGraph]) => {
+          if (cancelled) return;
+          const current = graphRef.current ?? base;
+          const same = sameNeighborhood(current, nextGraph);
+          const graph = same ? withClosedSeeds(current, nextGraph.closedSeeds) : nextGraph;
+          const nextGrowth = same ? growthRef.current : EMPTY_GROWTH;
+          const entry = { rows: nextRows, graph, growth: nextGrowth };
+          exploreCache.set(exploreKey, entry);
+          setRows(nextRows);
+          if (graph !== current) setGraph(graph);
+          if (!same) setGrowth(nextGrowth);
+          heldSeeds.current = seeds;
+          heldKey.current = exploreKey;
+        })
+        .catch((reason) => {
+          if (cancelled) return;
+          setExploreError(reason instanceof Error ? reason.message : String(reason));
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     if (joined && base && base.nodes.length > 0) {
       let cancelled = false;
       setExploreError(null);

@@ -12,6 +12,46 @@ function keyPrefix(key: string): string {
   return split === -1 ? key : key.slice(0, split);
 }
 
+/** Same seeds and view, different node cap. The neighborhood on screen can stay until the new pack is compared. */
+export function capOnlyChange(previousKey: string, nextKey: string): boolean {
+  if (!previousKey || previousKey === nextKey) return false;
+  const previous = previousKey.split("|");
+  const next = nextKey.split("|");
+  return (
+    previous.length === 4 &&
+    next.length === 4 &&
+    previous[0] === next[0] &&
+    previous[1] === next[1] &&
+    previous[3] === next[3] &&
+    previous[2] !== next[2]
+  );
+}
+
+function nodeStamp(node: GraphPayload["nodes"][number]): string {
+  return `${node.id}\0${node.seed ? 1 : 0}`;
+}
+
+function linkStamp(link: GraphPayload["links"][number]): string {
+  return `${link.kind}\0${link.source}\0${link.target}\0${link.score ?? ""}`;
+}
+
+/** True when two packs draw the same nodes and connections. Caps and closed seeds are ignored. */
+export function sameNeighborhood(left: GraphPayload, right: GraphPayload): boolean {
+  if (left.nodes.length !== right.nodes.length || left.links.length !== right.links.length) return false;
+  const nodes = new Set(left.nodes.map(nodeStamp));
+  if (right.nodes.some((node) => !nodes.has(nodeStamp(node)))) return false;
+  const links = new Set(left.links.map(linkStamp));
+  return right.links.every((link) => links.has(linkStamp(link)));
+}
+
+/** Keep the drawn pack, and take closed-seed flags from the new cap when those changed. */
+export function withClosedSeeds(graph: GraphPayload, closedSeeds: string[] | undefined): GraphPayload {
+  const previous = graph.closedSeeds ?? [];
+  const next = closedSeeds ?? [];
+  if (previous.length === next.length && previous.every((id) => next.includes(id))) return graph;
+  return { ...graph, closedSeeds: next.length > 0 ? [...next] : undefined };
+}
+
 /**
  * The seed to fold into the graph already on screen.
  * A different view, related target, or node cap still replaces the neighborhood.
