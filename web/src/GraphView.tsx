@@ -6,6 +6,7 @@ import { api } from "./api";
 import { bitmapOf, bitmapSlow, requestBitmap, revealActive, revealAmount, subscribeBitmaps } from "./bitmaps";
 import { isImagePending, onImages, reportBrokenImage, requestImages, subscribeImagePending } from "./images";
 import type { GraphGrowth } from "./cache";
+import { withExpandParents } from "./seedJoin";
 import { orbGravity } from "./cursor";
 import {
   DEFAULT_NODE_CAP,
@@ -18,7 +19,7 @@ import {
 import type { EntityType, ExploreMode, GraphLink, GraphNode, GraphPayload } from "../../shared/types";
 import { DEFAULT_SHOW, SHOW_FIELDS, SHOW_PREF, mergeGraph, parseShow, serializeShow, showGraph, withoutNodes, type GraphShow, type ShownLink } from "./showGraph";
 import { openSeedChain, pointPastNeighbor, proximityCenterStrength } from "./proximity";
-import { ringRadii, ringRadius, scatterRings, seatRingNode, setOnRing } from "./rings";
+import { openRingAngle, ringRadii, ringRadius, scatterRings, seatRingNode, setOnRing, snapRings, type RingBeside } from "./rings";
 import { usePref } from "./prefs";
 import { EntityPlayButton } from "./EntityPlay";
 import { pathHopForRoute, pathRouteId } from "./pathRoute";
@@ -280,7 +281,7 @@ export function GraphView({
     revealOpenSettings(settingsRef.current);
   }, [open]);
   const closeMenu = useCallback(() => setMenu(null), []);
-  const graphStore = useRef<{ signature: string; layout: string; data: SimGraph; cache: Map<string, DrawNode> }>({
+  const graphStore = useRef<{ signature: string; layout: string; focus?: EntityType; data: SimGraph; cache: Map<string, DrawNode> }>({
     signature: "",
     layout: "",
     data: { nodes: [], links: [] },
@@ -292,6 +293,8 @@ export function GraphView({
   // Nodes and frame last fitted. An expand only adds nodes, so the camera stays where the user left it.
   const framedNodes = useRef<Set<string>>(new Set());
   const framedSeeds = useRef<Set<string>>(new Set());
+  const framedSeedCount = useRef(seedCount);
+  const seedFitUntil = useRef(0);
   const framedSize = useRef({ width: 0, height: 0 });
   const framedLayout = useRef<GraphLayout | null>(null);
   const heldCamera = useRef<{ zoom: number; x: number; y: number } | null>(null);
@@ -384,7 +387,7 @@ export function GraphView({
     const layoutChanged = store.layout !== activeLayout;
     const beside = expandBeside.current;
     expandBeside.current = null;
-    if (signature === store.signature && !layoutChanged) {
+    if (signature === store.signature && !layoutChanged && store.focus === relatedType) {
       for (const node of projected.nodes) {
         const cached = store.cache.get(node.id);
         if (cached) {
@@ -398,6 +401,7 @@ export function GraphView({
     // force layout treat every node as new and fly in from the origin.
     store.signature = signature;
     store.layout = activeLayout;
+    store.focus = relatedType;
     const anchors = layout === "path" ? new Set((payload?.nodes ?? []).map((node) => node.id)) : undefined;
     const adopted = adoptGraph(
       projected,
@@ -412,7 +416,7 @@ export function GraphView({
     keepPlaces.current = adopted.keepPlaces;
     // The child applies the new nodes after this render, and that update reheats at full strength.
     // Drop the centering pull first, or one tick drags the newcomers back to the origin.
-    if (adopted.keepPlaces && (activeLayout === "proximity" || activeLayout === "path")) {
+    if (adopted.keepPlaces && (activeLayout === "proximity" || activeLayout === "path" || activeLayout === "rings")) {
       writeStrength(asForce(ref.current?.d3Force("center")), 0);
     }
     store.data = { nodes: adopted.nodes, links: adopted.links };
@@ -501,7 +505,7 @@ export function GraphView({
       const radii = ringRadii(data.nodes, relatedType);
       writeStrength(linkForce, 0.012);
       writeStrength(chargeForce, -4);
-      writeStrength(centerForce, 1);
+      writeStrength(centerForce, keepPlaces.current ? 0 : 1);
       putForce(graph, "radial", forceRadial<DrawNode>((node) => ringRadius(node, radii), 0, 0).strength(0.95));
       putForce(
         graph,
@@ -528,6 +532,8 @@ export function GraphView({
   }, [data, ready, activeLayout, relatedType, exploreMode]);
 
   useEffect(() => {
+    const seedsChanged = framedSeedCount.current !== seedCount;
+    framedSeedCount.current = seedCount;
     // Path framing fits the whole chain. Explore zooms to a node picked after that
     // neighborhood is already on screen.
     if (activeLayout === "path") return;
@@ -544,6 +550,12 @@ export function GraphView({
       focusedId.current = selectedId;
       return;
     }
+    // Adding a seed opens that node. In rings it then moves to the center, so
+    // zooming to its current place would land on empty space.
+    if (activeLayout === "rings" && seedsChanged) {
+      focusedId.current = selectedId;
+      return;
+    }
     if (focusedId.current === selectedId) return;
     const node = data.nodes.find((item) => item.id === selectedId);
     const graph = ref.current;
@@ -552,7 +564,7 @@ export function GraphView({
     // Zoom first so the center tween runs last and lands on the node.
     graph.zoom(FOCUS_ZOOM, 500);
     graph.centerAt(node.x, node.y, 500);
-  }, [selectedId, data, ready, activeLayout]);
+  }, [selectedId, data, ready, activeLayout, seedCount]);
 
   // Snapshot before the graph child applies the new data. That update refits by node count
   // during the child render, which is before the effect below can read the camera.
@@ -562,8 +574,26 @@ export function GraphView({
   const admitSeed =
     keepsFramedNodes(framedNodes.current, data.nodes) &&
     data.nodes.some((node) => node.seed && !framedSeeds.current.has(node.id) && !framedNodes.current.has(node.id));
+  // In rings a node already on screen jumps to the center when it becomes a seed.
+  // Fitting keeps that node, and the rest of the neighborhood, in view.
+  const ringsSeedAdded =
+    activeLayout === "rings" &&
+    framedSeeds.current.size > 0 &&
+    data.nodes.some((node) => node.seed && !framedSeeds.current.has(node.id));
+  // The seed list updates on the next frame, which would otherwise hold the camera
+  // before the fit has moved. Keep fitting until that tween finishes.
+  if (ringsSeedAdded) seedFitUntil.current = performance.now() + SEED_FIT_MS + 80;
+  const fittingSeed = seedFitUntil.current > performance.now();
   const holdCamera =
-    activeLayout !== "path" && ready && data.nodes.length > 0 && !sizeChanged && !layoutChanged && steadyFrame(framedNodes.current, data.nodes) && !admitSeed;
+    activeLayout !== "path" &&
+    ready &&
+    data.nodes.length > 0 &&
+    !sizeChanged &&
+    !layoutChanged &&
+    steadyFrame(framedNodes.current, data.nodes) &&
+    !admitSeed &&
+    !ringsSeedAdded &&
+    !fittingSeed;
   if (holdCamera && ref.current) {
     const zoom = ref.current.zoom();
     const center = ref.current.centerAt();
@@ -593,7 +623,7 @@ export function GraphView({
       }, 50);
       return () => window.clearTimeout(soon);
     }
-    const fitMs = admitSeed ? SEED_FIT_MS : 0;
+    const fitMs = admitSeed || ringsSeedAdded || fittingSeed ? SEED_FIT_MS : 0;
     const framed = fitNeighborhood(graph, size.width, size.height, fitMs);
     // The graph library applies its own zoom just after mount. Put the same frame back; don't follow the simulation.
     const soon = window.setTimeout(() => {
@@ -605,7 +635,7 @@ export function GraphView({
       live.centerAt(framed.x, framed.y, remaining);
     }, 50);
     return () => window.clearTimeout(soon);
-  }, [activeLayout, ready, data, size.width, size.height, admitSeed]);
+  }, [activeLayout, ready, data, size.width, size.height, admitSeed, ringsSeedAdded, fittingSeed]);
 
   const pathChain = layout === "path" ? (payload?.nodes.map((node) => node.id).join("\n") ?? "") : "";
   useEffect(() => {
@@ -920,8 +950,17 @@ export function GraphView({
       const exhausted = new Set(prior.exhausted);
       // A short page is the end of that node's ordered neighbors.
       if (added.nodes.length < EXPAND_BATCH) exhausted.add(node.id);
+      const presentIds = new Set(shown.nodes.map((item) => item.id));
       // Keep links that touch the graph already on screen. Those ends are not in the extra set yet.
-      onGrowth(key, { extra: appendPayload(prior.extra, added), exhausted, removed: prior.removed });
+      onGrowth(
+        key,
+        withExpandParents(
+          { extra: appendPayload(prior.extra, added), exhausted, removed: prior.removed, parents: prior.parents },
+          node.id,
+          added,
+          presentIds,
+        ),
+      );
     } catch {
       // A failed lookup leaves the button ready for another try.
     } finally {
@@ -1556,17 +1595,32 @@ function joinNewcomers(
   const settled = placedIds(nodes);
   unpinRetiredSeeds(nodes, previousSeeds);
   const added = nodes.filter((node) => node.seed && !previousSeeds.has(node.id));
+  if (rings) {
+    // Seeds sit at the center. A node that just became a seed leaves its ring,
+    // and a seed that was taken off goes back onto one.
+    const seedSetChanged = added.length > 0 || nodes.some((node) => !node.seed && previousSeeds.has(node.id));
+    pinNewSeeds(nodes, seedSetChanged ? new Set() : previousSeeds);
+    for (const node of nodes) {
+      if (node.seed || !previousSeeds.has(node.id)) continue;
+      delete node.x;
+      delete node.y;
+    }
+    // Radii follow the types now on screen. Snap before seating, so a new ring
+    // does not leave the nodes already drawn stranded at the old circles.
+    snapRings(nodes, focus);
+    const beside = ringBeside(besideId ? nodes.find((node) => node.id === besideId) : undefined, nodes);
+    placeNewcomers(nodes, links, "rings", focus, related, beside);
+    dropUnplaced(nodes, links, "rings", focus, beside);
+    // Seeds stay pinned. Everyone else stays free so collide can open a packed
+    // ring, the same way a first rings layout settles.
+    return;
+  }
   if (added.length > 0) {
     seatAddedSeeds(nodes, added);
     placeSeedFans(nodes, added, links);
     // Nodes that gained an edge into the new cluster can slide. The rest stay pinned
     // so a dragged layout does not unwind. Center stays off, so they ease along the new edges.
     holdSettled(nodes, settled, nodesTouchingNewcomers(links, settled));
-  } else if (rings) {
-    pinNewSeeds(nodes, previousSeeds);
-    placeNewcomers(nodes, links, "rings", focus, related);
-    dropUnplaced(nodes, links, "rings", focus);
-    holdSettled(nodes, settled);
   } else {
     placeBeside(nodes, links, related, besideId);
     holdSettled(nodes, settled);
@@ -1811,6 +1865,7 @@ function pinNewSeeds(nodes: DrawNode[], previousSeeds: Set<string>) {
     node.y = node.fy;
     node.vx = 0;
     node.vy = 0;
+    delete node.hold;
   });
 }
 
@@ -2427,12 +2482,22 @@ function opening(anchor: DrawNode, nodes: DrawNode[]): number {
   return Math.atan2(dy, dx);
 }
 
+function ringBeside(host: DrawNode | undefined, nodes: DrawNode[]): RingBeside | null {
+  if (!host || !Number.isFinite(host.x) || !Number.isFinite(host.y)) return null;
+  if (!host.seed && Math.hypot(host.x ?? 0, host.y ?? 0) >= 40) {
+    return { id: host.id, angle: Math.atan2(host.y ?? 0, host.x ?? 0) };
+  }
+  // A seed sits at the center, so the new fan takes the widest open arc and stays together.
+  return { id: host.id, angle: openRingAngle(nodes) };
+}
+
 function placeNewcomers(
   nodes: DrawNode[],
   links: GraphLink[],
   layout: ExploreLayout,
   focus?: EntityType,
   related = false,
+  beside?: RingBeside | null,
 ) {
   const placed = (node: DrawNode) => Number.isFinite(node.x) && Number.isFinite(node.y);
   if (!nodes.some(placed)) return;
@@ -2443,7 +2508,7 @@ function placeNewcomers(
     const next: DrawNode[] = [];
     for (const node of pending) {
       if (radii) {
-        if (!seatRingNode(node, nodes, links, radii, focus)) next.push(node);
+        if (!seatRingNode(node, nodes, links, radii, focus, beside)) next.push(node);
         continue;
       }
       const anchor = anchoredNeighbor(node.id, links, byId);
@@ -2461,7 +2526,7 @@ function placeNewcomers(
   }
 }
 
-function dropUnplaced(nodes: DrawNode[], links: GraphLink[], layout: ExploreLayout, focus?: EntityType) {
+function dropUnplaced(nodes: DrawNode[], links: GraphLink[], layout: ExploreLayout, focus?: EntityType, beside?: RingBeside | null) {
   const loose = nodes.filter((node) => !Number.isFinite(node.x) || !Number.isFinite(node.y));
   if (loose.length === 0 || layout === "proximity") return;
   const radii = ringRadii(nodes, focus);
@@ -2469,14 +2534,14 @@ function dropUnplaced(nodes: DrawNode[], links: GraphLink[], layout: ExploreLayo
   for (let pass = 0; pass < nodes.length && pending.length > 0; pass++) {
     const next: DrawNode[] = [];
     for (const node of pending) {
-      if (!seatRingNode(node, nodes, links, radii, focus)) next.push(node);
+      if (!seatRingNode(node, nodes, links, radii, focus, beside)) next.push(node);
     }
     if (next.length === pending.length) break;
     pending = next;
   }
   pending.forEach((node, index) => {
     const radius = ringRadius(node, radii);
-    const angle = (index / Math.max(pending.length, 1)) * Math.PI * 2;
+    const angle = beside ? beside.angle + (index - (pending.length - 1) / 2) * (32 / Math.max(radius, 1)) : (index / Math.max(pending.length, 1)) * Math.PI * 2;
     setOnRing(node, angle, radius);
   });
 }

@@ -1,10 +1,9 @@
-// Excluded from the web tsconfig, so the editor checks this file on its own.
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { forceCollide, forceManyBody, forceRadial, forceSimulation, forceCenter } from "d3-force";
 import type { EntityType, GraphLinkKind } from "../../shared/types";
-import { ringRadii, ringRadius, scatterRings, seatRingNode, type RingBody, type RingLink } from "./rings";
+import { ringRadii, ringRadius, scatterRings, seatRingNode, snapRings, type RingBody, type RingLink } from "./rings";
 
 function entity(type: EntityType, name: string, seed = false): RingBody {
   return {
@@ -82,6 +81,23 @@ function circularRuns(marks: { key: string; angle: number }[]): number {
   if (runs > 1 && first != null && last != null && first.key === last.key) runs--;
   return runs;
 }
+
+test("an artist seed puts related artists inside releases and labels", () => {
+  const nodes = [entity("artist", "Seed", true), entity("artist", "Related"), entity("release", "Cut"), entity("label", "Imprint")];
+  const radii = ringRadii(nodes, "artist");
+  assert.ok((radii.get("artist") ?? 0) < (radii.get("release") ?? 0), "artists were not inside releases");
+  assert.ok((radii.get("release") ?? 0) < (radii.get("label") ?? 0), "releases were not inside labels");
+});
+
+test("a label seed puts related labels inside releases and artists", () => {
+  const nodes = [entity("label", "Seed", true), entity("label", "Related"), entity("release", "Cut"), entity("artist", "Artist")];
+  const radii = ringRadii(nodes, "label");
+  assert.ok((radii.get("label") ?? 0) < (radii.get("release") ?? 0), "labels were not inside releases");
+  assert.ok((radii.get("release") ?? 0) < (radii.get("artist") ?? 0), "releases were not inside artists");
+  arrange("label", nodes, []);
+  assert.ok(Math.hypot(nodes[1].x ?? 0, nodes[1].y ?? 0) < Math.hypot(nodes[2].x ?? 0, nodes[2].y ?? 0), "related label sat outside the release");
+  assert.ok(Math.hypot(nodes[2].x ?? 0, nodes[2].y ?? 0) < Math.hypot(nodes[3].x ?? 0, nodes[3].y ?? 0), "release sat outside the artist");
+});
 
 test("releases on one label share that label's ray", () => {
   const artist = entity("artist", "Aurora", true);
@@ -332,6 +348,40 @@ test("mixed seeds keep a free label's releases on its ray and the seed label's r
   }
   assert.ok(gap(mean(onSeed), angle(other)) > 0.8, "seed-label releases joined the other label");
   assert.ok(gap(angle(onSeed[0]), angle(onSeed[1])) < 1.2, "seed-label releases were split apart");
+});
+
+test("an expanded seed seats a newcomer on the given ray", () => {
+  const seed = entity("artist", "Aurora", true);
+  const kept = entity("release", "Bushwick");
+  const nodes = [seed, kept];
+  const links = [edge(seed, kept, "PRIMARY_ON")];
+  arrange("artist", nodes, links);
+  const added = entity("artist", "Alias");
+  nodes.push(added);
+  links.push(edge(seed, added, "ALIAS_OF"));
+  const radii = ringRadii(nodes, "artist");
+  const ray = angle(kept) + 1.2;
+  assert.equal(seatRingNode(added, nodes, links, radii, "artist", { id: seed.id, angle: ray }), true);
+  assert.ok(gap(angle(added), ray) < 0.2, "alias missed the expand ray");
+});
+
+test("adding the first artist slides the other rings out along their rays", () => {
+  const seed = entity("artist", "Aurora", true);
+  const release = entity("release", "Bushwick");
+  const label = entity("label", "Mutual");
+  const nodes = [seed, release, label];
+  const links = [edge(seed, release, "PRIMARY_ON"), edge(label, release, "ISSUED")];
+  arrange("artist", nodes, links);
+  const before = { release: angle(release), label: angle(label) };
+  const guest = entity("artist", "Guest");
+  nodes.push(guest);
+  links.push(edge(guest, release, "PRIMARY_ON"));
+  snapRings(nodes, "artist");
+  const radii = ringRadii(nodes, "artist");
+  assert.ok(Math.abs(Math.hypot(release.x ?? 0, release.y ?? 0) - ringRadius(release, radii)) < 1, "release stayed on the old ring");
+  assert.ok(Math.abs(Math.hypot(label.x ?? 0, label.y ?? 0) - ringRadius(label, radii)) < 1, "label stayed on the old ring");
+  assert.ok(gap(angle(release), before.release) < 0.01, "release left its ray");
+  assert.ok(gap(angle(label), before.label) < 0.01, "label left its ray");
 });
 
 test("a release added later sits on its label's ray", () => {

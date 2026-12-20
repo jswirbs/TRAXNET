@@ -1,7 +1,6 @@
-import { keepSeedComponent } from "../../shared/connected";
 import type { GraphPayload, SearchHit } from "../../shared/types";
 import type { GraphGrowth } from "./cache";
-import { mergeGraph, withoutNodes } from "./showGraph";
+import { mergeGraph } from "./showGraph";
 
 function seedKey(seed: { type: string; id: number }): string {
   return `${seed.type}:${seed.id}`;
@@ -94,10 +93,52 @@ function copyPayload(payload: GraphPayload): GraphPayload {
   };
 }
 
-/** The graph on screen, including expands, without nodes the user has removed. */
-export function bakeGrowth(base: GraphPayload, growth: GraphGrowth): GraphPayload {
-  const merged = mergeGraph(copyPayload(base), copyPayload(growth.extra)) ?? copyPayload(base);
-  return withoutNodes(merged, growth.removed) ?? merged;
+/**
+ * Keep expansions whose parent is still in the remaining neighborhood, or is itself a kept expansion.
+ * Extra nodes already drawn by that neighborhood leave the overlay.
+ */
+export function growthForBase(growth: GraphGrowth, base: GraphPayload): GraphGrowth {
+  const alive = new Set(base.nodes.map((node) => node.id));
+  const pending = growth.extra.nodes.filter((node) => !alive.has(node.id));
+  const kept: GraphPayload["nodes"] = [];
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (let index = pending.length - 1; index >= 0; index -= 1) {
+      const node = pending[index];
+      if (!node) continue;
+      const parent = growth.parents.get(node.id);
+      if (!parent || !alive.has(parent)) continue;
+      alive.add(node.id);
+      kept.push(node);
+      pending.splice(index, 1);
+      grew = true;
+    }
+  }
+  const parents = new Map<string, string>();
+  for (const node of kept) {
+    const parent = growth.parents.get(node.id);
+    if (parent) parents.set(node.id, parent);
+  }
+  return {
+    extra: {
+      nodes: kept,
+      links: growth.extra.links.filter((link) => alive.has(link.source) && alive.has(link.target)),
+    },
+    exhausted: new Set([...growth.exhausted].filter((id) => alive.has(id))),
+    removed: new Set([...growth.removed].filter((id) => alive.has(id))),
+    parents,
+  };
+}
+
+/** Record the expanded node as the parent of newcomers. Nodes already on screen keep any parent they had. */
+export function withExpandParents(growth: GraphGrowth, parentId: string, added: GraphPayload, present: ReadonlySet<string>): GraphGrowth {
+  const parents = new Map(growth.parents);
+  for (const node of added.nodes) {
+    if (present.has(node.id) || parents.has(node.id) || node.id === parentId) continue;
+    parents.set(node.id, parentId);
+  }
+  return { ...growth, parents };
 }
 
 /** Keep the current neighborhood and fold in one seed's own graph. That seed is marked, wherever it already sat. */
@@ -120,33 +161,4 @@ export function mergeAddedSeed(base: GraphPayload, delta: GraphPayload, seed: Se
   }
   const closed = new Set([...(base.closedSeeds ?? []), ...(delta.closedSeeds ?? [])]);
   return { nodes, links: merged.links, closedSeeds: closed.size > 0 ? [...closed] : undefined };
-}
-
-/**
- * Take one seed off the graph already on screen.
- * The node stays, unmarked, when it still touches the other seeds' cluster.
- * A node that would not be drawn without that seed leaves with it.
- */
-export function dropRemovedSeed(base: GraphPayload, seed: SearchHit, remaining: SearchHit[]): GraphPayload {
-  const id = seedKey(seed);
-  const still = new Set(remaining.map(seedKey));
-  const copied = copyPayload(base);
-  const nodes = copied.nodes.map((node) => ({ ...node, seed: still.has(node.id) }));
-  const restNodes = nodes.filter((node) => node.id !== id);
-  const restLinks = copied.links.filter((link) => link.source !== id && link.target !== id);
-  const kept = keepSeedComponent(restNodes, restLinks);
-  const keptIds = new Set(kept.nodes.map((node) => node.id));
-  const bridges = copied.links.filter((link) => {
-    const other = link.source === id ? link.target : link.target === id ? link.source : "";
-    return other !== "" && keptIds.has(other);
-  });
-  const stay = bridges.length > 0;
-  const present = new Set(keptIds);
-  if (stay) present.add(id);
-  const closedSeeds = (copied.closedSeeds ?? []).filter((seedId) => seedId !== id && present.has(seedId));
-  return {
-    nodes: nodes.filter((node) => (node.id === id ? stay : keptIds.has(node.id))),
-    links: stay ? [...kept.links, ...bridges] : kept.links,
-    closedSeeds: closedSeeds.length > 0 ? closedSeeds : undefined,
-  };
 }

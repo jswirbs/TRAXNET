@@ -1,4 +1,3 @@
-// Excluded from the web tsconfig, so the editor checks this file on its own.
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -113,7 +112,7 @@ function settle(center: number, start?: { release: { x: number; y: number }; lab
   const simulation = forceSimulation(nodes)
     .alpha(1)
     .alphaDecay(0.032)
-    .force("link", forceLink(links).id((body) => body.id).distance(linkDistance).strength(linkStrength))
+    .force("link", forceLink(links).id((body) => (body as Body).id).distance(linkDistance).strength(linkStrength))
     .force("charge", forceManyBody().strength(-12))
     .force("center", forceCenter(0, 0).strength(center))
     .force("collide", forceCollide(14))

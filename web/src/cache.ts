@@ -5,13 +5,26 @@ export type GraphGrowth = {
   exhausted: Set<string>;
   /** Nodes removed from this neighborhood. Anything that then cannot reach a seed leaves with them. */
   removed: Set<string>;
+  /** Node that was expanded to bring each extra node in. An extra node stays while that parent stays. */
+  parents: Map<string, string>;
 };
 
 export const EMPTY_GROWTH: GraphGrowth = {
   extra: { nodes: [], links: [] },
   exhausted: new Set(),
   removed: new Set(),
+  parents: new Map(),
 };
+
+/** Fresh growth so callers never share the empty sets and map. */
+export function freshGrowth(): GraphGrowth {
+  return {
+    extra: { nodes: [], links: [] },
+    exhausted: new Set(),
+    removed: new Set(),
+    parents: new Map(),
+  };
+}
 
 export type ExploreCacheEntry = {
   rows: RelatedRow[];

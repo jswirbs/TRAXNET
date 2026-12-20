@@ -2,7 +2,6 @@ import type { EntityType, GraphLinkKind } from "../../shared/types";
 
 // Each type sits on its own circle. Angles are chosen so a node shares a ray with
 // the nodes it connects to, then a fan opens just enough that the dots do not stack.
-const RING_ORDER: EntityType[] = ["artist", "label", "release"];
 const RING_GAP = 175;
 // Just past the collide diameter, so a fan stays put once the simulation starts.
 const RING_NODE_GAP = 32;
@@ -82,12 +81,15 @@ export function ringRadius(node: RingBody, radii: Map<EntityType, number>): numb
   return radii.get(node.entityType) ?? RING_GAP;
 }
 
+export type RingBeside = { id: string; angle: number };
+
 export function seatRingNode(
   node: RingBody,
   nodes: RingBody[],
   links: RingLink[],
   radii: Map<EntityType, number>,
   focus?: EntityType,
+  beside?: RingBeside | null,
 ): boolean {
   const order = ringOrder(focus).filter((type) => radii.has(type));
   if (!order.includes(node.entityType)) return false;
@@ -95,7 +97,15 @@ export function seatRingNode(
   const byId = new Map(nodes.map((item) => [item.id, item]));
   const neighbors = adjacency(links);
   const taken = nodes.filter((item) => item !== node && item.entityType === node.entityType && onRing(item)).map(nodeAngle);
-  const target = alignAngle(anchorList(node, neighbors, byId), onRing(node) ? nodeAngle(node) : taken[0] ?? -Math.PI / 2);
+  const current = onRing(node) ? nodeAngle(node) : taken[0] ?? -Math.PI / 2;
+  // An expand keeps the whole new batch on the host's ray. A bridged artist can
+  // already touch a release on the far side of the ring; following that tie would
+  // park the newcomer away from the node that was opened.
+  if (beside != null) {
+    setOnRing(node, nextFanAngle(beside.angle, taken, radius), radius);
+    return true;
+  }
+  const target = alignAngle(anchorList(node, neighbors, byId), current);
   if (target != null) {
     setOnRing(node, nextFanAngle(target, taken, radius), radius);
     return true;
@@ -112,6 +122,31 @@ export function seatRingNode(
   return true;
 }
 
+// Keep each node's angle and slide it onto the ring for its type. Adding the first
+// node of a type inserts a ring and pushes the others out; without this they stay
+// pinned at the old radius until a settle that never comes.
+export function snapRings(nodes: RingBody[], focus?: EntityType) {
+  const radii = ringRadii(nodes, focus);
+  for (const node of nodes) {
+    if (node.seed) continue;
+    if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) continue;
+    const radius = Math.hypot(node.x ?? 0, node.y ?? 0);
+    if (radius < 1) continue;
+    const want = ringRadius(node, radii);
+    if (Math.abs(radius - want) < 0.5) continue;
+    const held = node.fx != null && node.fy != null;
+    setOnRing(node, Math.atan2(node.y ?? 0, node.x ?? 0), want);
+    if (held) {
+      node.fx = node.x;
+      node.fy = node.y;
+    }
+  }
+}
+
+export function openRingAngle(nodes: RingBody[]): number {
+  return gapCenter(nodes.filter((node) => !node.seed && onRing(node)).map(nodeAngle));
+}
+
 export function setOnRing(node: RingBody, angle: number, radius: number) {
   node.x = Math.cos(angle) * radius;
   node.y = Math.sin(angle) * radius;
@@ -120,12 +155,12 @@ export function setOnRing(node: RingBody, angle: number, radius: number) {
 }
 
 function ringOrder(focus?: EntityType): EntityType[] {
+  // Same type as the seed sits closest, then releases, then the other hub.
   // Releases sit between artists and labels, since that is the link between them.
-  // Mixed seeds have no single focus and use that same order.
-  if (focus == null || focus === "artist") return ["artist", "release", "label"];
-  const start = RING_ORDER.indexOf(focus);
-  if (start <= 0) return RING_ORDER;
-  return [...RING_ORDER.slice(start), ...RING_ORDER.slice(0, start)];
+  // Mixed seeds follow the first seed. A missing focus keeps the artist order.
+  if (focus === "label") return ["label", "release", "artist"];
+  if (focus === "release") return ["release", "artist", "label"];
+  return ["artist", "release", "label"];
 }
 
 function placeEven(nodes: RingBody[], radius: number) {

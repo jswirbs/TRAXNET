@@ -10,7 +10,7 @@ import {
 import type { AboutMention, EntityDetail, EntityType, GraphPayload, ImageNodeResult, PathPayload, RelatedRow, SearchHit, Seed } from "../../shared/types";
 import { ApiError, api } from "./api";
 import { imageKey, onImages, requestImages } from "./images";
-import { EMPTY_GROWTH, cachedDetail, exploreCache, pathCache, storeDetail, type GraphGrowth } from "./cache";
+import { EMPTY_GROWTH, cachedDetail, exploreCache, freshGrowth, pathCache, storeDetail, type GraphGrowth } from "./cache";
 import { ExplorePanel } from "./ExplorePanel";
 import { GraphView } from "./GraphView";
 import { hrefFor, refKey, sameNav, seedTypes, type NavState } from "./nav";
@@ -19,9 +19,8 @@ import { usePref } from "./prefs";
 import { DEFAULT_SHOW, SHOW_PREF, parseShow, serializeShow } from "./showGraph";
 import { SearchSuggest, useSearchActive } from "./SearchSuggest";
 import {
-  bakeGrowth,
   capOnlyChange,
-  dropRemovedSeed,
+  growthForBase,
   joinedSeed,
   mergeAddedSeed,
   removedSeed,
@@ -227,6 +226,9 @@ export function App() {
   // A cap change keeps the current pack until the new one is known to differ.
   const heldSeeds = useRef<SearchHit[]>([]);
   const heldKey = useRef("");
+  // Add and Remove rebuild from the graph on screen. Back and Forward restore the cached snapshot.
+  // The key stays set until that load finishes, so Strict Mode's second effect run still skips the snapshot.
+  const pendingSeedNav = useRef<{ kind: "add" | "remove"; key: string } | null>(null);
   const pathKey =
     nav.path.a && nav.path.b ? pathCacheKey(nav.path.a, nav.path.b, pathKind, pathSeed, pathShowKey) : "";
   pathKeyRef.current = pathKey;
@@ -444,13 +446,18 @@ export function App() {
       setPendingSeedKeys(new Set());
       heldSeeds.current = [];
       heldKey.current = "";
+      pendingSeedNav.current = null;
       return;
     }
     const body: Seed[] = seeds.map(({ type, id }) => ({ type, id }));
     const listLimit = exploreMode === "connections" ? graphCap : graphRelated;
     const target = exploreMode === "related" ? (seeds[0] ? (nav.explore.related ?? seeds[0].type) : undefined) : undefined;
+    const pending = pendingSeedNav.current;
+    const adding = pending?.kind === "add" && pending.key === exploreKey;
+    const removing = pending?.kind === "remove" && pending.key === exploreKey;
     const cached = exploreCache.get(exploreKey);
-    if (cached) {
+    if (cached && !adding && !removing) {
+      pendingSeedNav.current = null;
       setRows(cached.rows);
       setGraph(cached.graph);
       setGrowth(cached.growth);
@@ -482,10 +489,12 @@ export function App() {
           if (!same) setGrowth(nextGrowth);
           heldSeeds.current = seeds;
           heldKey.current = exploreKey;
+          pendingSeedNav.current = null;
         })
         .catch((reason) => {
           if (cancelled) return;
           setExploreError(reason instanceof Error ? reason.message : String(reason));
+          pendingSeedNav.current = null;
         });
       return () => {
         cancelled = true;
@@ -496,14 +505,13 @@ export function App() {
       setExploreError(null);
       setPendingSeedKeys(new Set([refKey(joined)]));
       const seedBody: Seed[] = [{ type: joined.type, id: joined.id }];
-      const baked = bakeGrowth(base, growthRef.current);
       Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(seedBody, exploreMode, graphCap, target, graphRelated)])
         .then(([nextRows, delta]) => {
           if (cancelled) return;
           const entry = {
             rows: nextRows,
-            graph: mergeAddedSeed(baked, delta, joined),
-            growth: { extra: { nodes: [], links: [] }, exhausted: new Set<string>(), removed: new Set<string>() },
+            graph: mergeAddedSeed(base, delta, joined),
+            growth: growthRef.current,
           };
           exploreCache.set(exploreKey, entry);
           setRows(nextRows);
@@ -513,12 +521,14 @@ export function App() {
           setPendingSeedKeys(new Set());
           heldSeeds.current = seeds;
           heldKey.current = exploreKey;
+          pendingSeedNav.current = null;
         })
         .catch((reason) => {
           if (cancelled) return;
           setExploreError(reason instanceof Error ? reason.message : String(reason));
           setExploreLoading(false);
           setPendingSeedKeys(new Set());
+          pendingSeedNav.current = null;
         });
       return () => {
         cancelled = true;
@@ -528,31 +538,35 @@ export function App() {
     if (removed && base && base.nodes.length > 0) {
       let cancelled = false;
       setExploreError(null);
-      const baked = bakeGrowth(base, growthRef.current);
-      const trimmed = dropRemovedSeed(baked, removed, seeds);
-      const keptGrowth: GraphGrowth = {
-        extra: { nodes: [], links: [] },
-        exhausted: new Set([...growthRef.current.exhausted].filter((id) => id !== `${removed.type}:${removed.id}`)),
-        removed: new Set(),
+      const currentGrowth = growthRef.current;
+      const applyRemaining = (nextRows: RelatedRow[], nextGraph: GraphPayload) => {
+        const nextGrowth = growthForBase(currentGrowth, nextGraph);
+        const entry = { rows: nextRows, graph: nextGraph, growth: nextGrowth };
+        exploreCache.set(exploreKey, entry);
+        setRows(nextRows);
+        setGraph(nextGraph);
+        setGrowth(nextGrowth);
+        setExploreLoading(false);
+        setPendingSeedKeys(new Set());
+        heldSeeds.current = seeds;
+        heldKey.current = exploreKey;
+        pendingSeedNav.current = null;
       };
-      const entry = { rows, graph: trimmed, growth: keptGrowth };
-      exploreCache.set(exploreKey, entry);
-      setGraph(trimmed);
-      setGrowth(keptGrowth);
-      setExploreLoading(false);
+      if (cached) {
+        applyRemaining(cached.rows, cached.graph);
+        return;
+      }
       setPendingSeedKeys(new Set());
-      heldSeeds.current = seeds;
-      heldKey.current = exploreKey;
-      api
-        .related(body, exploreMode, listLimit, target)
-        .then((nextRows) => {
-          const saved = exploreCache.get(exploreKey);
-          if (saved) saved.rows = nextRows;
-          if (!cancelled) setRows(nextRows);
+      Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(body, exploreMode, graphCap, target, graphRelated)])
+        .then(([nextRows, nextGraph]) => {
+          if (cancelled) return;
+          applyRemaining(nextRows, nextGraph);
         })
         .catch((reason) => {
           if (cancelled) return;
           setExploreError(reason instanceof Error ? reason.message : String(reason));
+          setExploreLoading(false);
+          pendingSeedNav.current = null;
         });
       return () => {
         cancelled = true;
@@ -571,7 +585,7 @@ export function App() {
         const entry = {
           rows: nextRows,
           graph: nextGraph,
-          growth: { extra: { nodes: [], links: [] }, exhausted: new Set<string>(), removed: new Set<string>() },
+          growth: freshGrowth(),
         };
         exploreCache.set(exploreKey, entry);
         setRows(nextRows);
@@ -581,6 +595,7 @@ export function App() {
         setPendingSeedKeys(new Set());
         heldSeeds.current = seeds;
         heldKey.current = exploreKey;
+        pendingSeedNav.current = null;
       })
       .catch((reason) => {
         if (cancelled) return;
@@ -590,6 +605,7 @@ export function App() {
         setExploreError(reason instanceof Error ? reason.message : String(reason));
         setExploreLoading(false);
         setPendingSeedKeys(new Set());
+        pendingSeedNav.current = null;
       });
     return () => {
       cancelled = true;
@@ -873,15 +889,21 @@ export function App() {
         return next;
       });
     }
-    go({
+    const nextSeeds = exists ? seeds : [...seeds, hit];
+    const nextNav = {
       ...nav,
-      mode: "explore",
+      mode: "explore" as const,
       explore: {
         ...nav.explore,
-        seeds: exists ? seeds : [...seeds, hit],
+        seeds: nextSeeds,
         open: { type: hit.type, id: hit.id },
       },
-    });
+    };
+    pendingSeedNav.current =
+      !exists && seeds.length > 0
+        ? { kind: "add", key: exploreCacheKey(nextSeeds, exploreMode, graphCap, relatedTarget, graphRelated) }
+        : null;
+    if (!go(nextNav)) pendingSeedNav.current = null;
   }
 
   function fillStop(hit: SearchHit, index = focused) {
@@ -944,10 +966,27 @@ export function App() {
     const types = seedTypes(nextSeeds);
     const current = nav.explore.related;
     const related = current && types.includes(current) && current !== types[0] ? current : null;
-    go({
-      ...nav,
-      explore: { ...nav.explore, seeds: nextSeeds, related },
-    });
+    pendingSeedNav.current =
+      nextSeeds.length > 0
+        ? {
+            kind: "remove",
+            key: exploreCacheKey(
+              nextSeeds,
+              exploreMode,
+              graphCap,
+              exploreMode === "related" ? (related ?? nextSeeds[0]?.type ?? "") : "",
+              graphRelated,
+            ),
+          }
+        : null;
+    if (
+      !go({
+        ...nav,
+        explore: { ...nav.explore, seeds: nextSeeds, related },
+      })
+    ) {
+      pendingSeedNav.current = null;
+    }
   }
 
   function toggleSeed(node: { entityType: EntityType; discogsId: number; name: string; seed: boolean }) {
@@ -1197,7 +1236,7 @@ export function App() {
               onToggleSeed={toggleSeed}
               onReplaceSeed={(node) => replaceSeed(nodeHit(node))}
               onRemoveNode={removeGraphNode}
-              relatedType={exploreMode === "related" ? (nav.explore.related ?? seeds[0]?.type) : undefined}
+              relatedType={seeds[0]?.type}
               exploreMode={exploreMode}
               loading={exploreLoading}
               emptyMessage="Add a seed to draw the neighborhood"
