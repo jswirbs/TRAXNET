@@ -1,11 +1,19 @@
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { DEFAULT_NODE_CAP, MAX_NODE_CAP, MIN_NODE_CAP } from "../shared/constants.js";
+import {
+  DEFAULT_NODE_CAP,
+  DEFAULT_RELATED_COUNT,
+  MAX_NODE_CAP,
+  MAX_RELATED_COUNT,
+  MIN_NODE_CAP,
+  MIN_RELATED_COUNT,
+} from "../shared/constants.js";
 import type { EntityType, ExploreMode, ImageRequestNode, PathKind, Seed } from "../shared/types.js";
 import { expandAround } from "./expand.js";
 import { graphFor } from "./graph.js";
 import { ensureImage, fetchImages } from "./images.js";
+import { exploreAllowFrom, exploreRandomSeed } from "./exploreRandom.js";
 import { catalogPath, isQueryTimeout, pathAllowFrom, PathRequestError, randomWalkPath } from "./path.js";
 import { playbackFor } from "./playback.js";
 import { entityDetail, exploreRows, search, summarizeEntities } from "./queries.js";
@@ -23,7 +31,10 @@ app.post("/api/related", async (c) => {
   const seeds = parseSeeds(body?.seeds);
   const mode = parseMode(body?.mode);
   if (!seeds || !mode) return c.json({ error: "seeds and mode are required" }, 400);
-  const limit = clampRange(body?.limit, 25, 1, MAX_NODE_CAP);
+  const limit =
+    mode === "related"
+      ? clampRange(body?.limit, DEFAULT_RELATED_COUNT, MIN_RELATED_COUNT, MAX_RELATED_COUNT)
+      : clampRange(body?.limit, DEFAULT_NODE_CAP, MIN_NODE_CAP, MAX_NODE_CAP);
   const target = parseType(body?.target) ?? undefined;
   return c.json(await exploreRows(seeds, mode, limit, mode === "related" ? target : undefined));
 });
@@ -62,14 +73,30 @@ app.post("/api/path/walk", async (c) => {
   }
 });
 
+app.post("/api/explore/random", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const seeds = parseSeedList(body?.seeds ?? [], 0);
+  if (!seeds) return c.json({ error: "seeds are required" }, 400);
+  const seed = Number.isFinite(Number(body?.seed)) ? Math.round(Number(body.seed)) : Date.now();
+  try {
+    const hit = await exploreRandomSeed(seeds, seed, exploreAllowFrom(body?.show));
+    if (!hit) return c.json({ error: "no_walk" }, 404);
+    return c.json(hit);
+  } catch (error) {
+    if (isQueryTimeout(error)) return c.json({ error: "timeout" }, 504);
+    throw error;
+  }
+});
+
 app.post("/api/graph", async (c) => {
   const body = await c.req.json().catch(() => null);
   const seeds = parseSeeds(body?.seeds);
   const mode = parseMode(body?.mode);
   if (!seeds || !mode) return c.json({ error: "seeds and mode are required" }, 400);
   const nodeCap = clampRange(body?.nodeCap, DEFAULT_NODE_CAP, MIN_NODE_CAP, MAX_NODE_CAP);
+  const relatedCount = clampRange(body?.relatedCount, DEFAULT_RELATED_COUNT, MIN_RELATED_COUNT, MAX_RELATED_COUNT);
   const target = parseType(body?.target) ?? undefined;
-  return c.json(await graphFor(seeds, mode, nodeCap, mode === "related" ? target : undefined));
+  return c.json(await graphFor(seeds, mode, nodeCap, mode === "related" ? target : undefined, relatedCount));
 });
 
 app.post("/api/expand", async (c) => {

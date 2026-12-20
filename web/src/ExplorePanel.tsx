@@ -9,6 +9,7 @@ import { LimitNote } from "./LimitNote";
 import { DEFAULT_SHOW, SHOW_PREF, keepRow, mergeGraph, parseShow, serializeShow, showGraph, showLimited, withoutNodes } from "./showGraph";
 import { HoverTip, useDelayedTip, useOverflowTitle } from "./tooltip";
 import { ScrollList, Thumb } from "./ui";
+import { WalkReveal } from "./walkReveal";
 
 export function ExplorePanel({
   seeds,
@@ -18,6 +19,11 @@ export function ExplorePanel({
   error,
   loading,
   onRemoveSeed,
+  walking = false,
+  landingSeed = null,
+  pendingSeedKeys,
+  onCancelWalk,
+  onWalkSettled,
   relatedType,
   onMode,
   onRelated,
@@ -39,6 +45,11 @@ export function ExplorePanel({
   error: string | null;
   loading: boolean;
   onRemoveSeed: (seed: SearchHit) => void;
+  walking?: boolean;
+  landingSeed?: SearchHit | null;
+  pendingSeedKeys?: ReadonlySet<string>;
+  onCancelWalk?: () => void;
+  onWalkSettled?: () => void;
   relatedType: EntityType | null;
   onMode: (mode: ExploreMode) => void;
   onRelated: (type: EntityType) => void;
@@ -109,12 +120,15 @@ export function ExplorePanel({
   }
   return (
     <>
-      {seeds.length > 0 && (
+      {(seeds.length > 0 || walking) && (
         <div className="chips">
           {seeds.map((seed) => {
-            const selected = selectedId === `${seed.type}:${seed.id}`;
+            const key = `${seed.type}:${seed.id}`;
+            if (landingSeed && landingSeed.type === seed.type && landingSeed.id === seed.id) return null;
+            const selected = selectedId === key;
+            const pending = pendingSeedKeys?.has(key) ?? false;
             return (
-              <div key={`${seed.type}:${seed.id}`} className={`chip ${seed.type}${selected ? " on" : ""}`}>
+              <div key={key} className={`chip ${seed.type}${selected ? " on" : ""}`} aria-busy={pending || undefined}>
                 <button
                   type="button"
                   className="chip-name"
@@ -123,6 +137,7 @@ export function ExplorePanel({
                 >
                   {seed.name || "…"}
                 </button>
+                {pending ? <Ellipsis /> : null}
                 <button
                   type="button"
                   className="chip-x"
@@ -135,6 +150,28 @@ export function ExplorePanel({
               </div>
             );
           })}
+          {walking && (
+            <div className="chip chip-walk on" aria-busy="true">
+              <span className="chip-name chip-scramble" aria-hidden="true">
+                <WalkReveal
+                  name={landingSeed ? landingSeed.name || "…" : null}
+                  type={landingSeed?.type ?? null}
+                  settling={landingSeed != null}
+                  onSettled={() => onWalkSettled?.()}
+                  showType={false}
+                />
+              </span>
+              <button
+                type="button"
+                className="chip-x"
+                aria-label="Cancel random seed"
+                title="Cancel random seed"
+                onClick={() => onCancelWalk?.()}
+              >
+                ×
+              </button>
+            </div>
+          )}
         </div>
       )}
       {showRelated && (

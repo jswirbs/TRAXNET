@@ -9,7 +9,7 @@ function piece(type: CatalogPiece["type"], id: number, name: string, year: numbe
 }
 
 function catalog(seed: CatalogPiece, extra: Partial<Omit<SeedCatalog, "seed">> = {}): SeedCatalog {
-  return { seed, aliases: [], members: [], bridged: [], releases: [], directs: [], ...extra };
+  return { seed, aliases: [], members: [], family: [], bridged: [], releases: [], directs: [], ...extra };
 }
 
 function ids(nodes: { id: string }[]): string[] {
@@ -110,7 +110,35 @@ test("a pair that does not fit is skipped and the spare slot goes to the newest 
   assert.deepEqual(ids(nodes), ["artist:1", "label:10", "release:100", "release:102"]);
 });
 
-test("each seed spends only its share of the cap", () => {
+test("a node shared by two seeds is kept once", () => {
+  const nodes = packConnections(
+    [
+      catalog(piece("artist", 1, "A"), {
+        aliases: [piece("artist", 11, "Shared")],
+      }),
+      catalog(piece("artist", 2, "B"), {
+        aliases: [piece("artist", 11, "Shared"), piece("artist", 21, "B1")],
+      }),
+    ],
+    3,
+  );
+  assert.deepEqual(ids(nodes), ["artist:1", "artist:11", "artist:2", "artist:21"]);
+});
+
+test("a label seed keeps family labels ahead of a bridged artist", () => {
+  const nodes = packConnections(
+    [
+      catalog(piece("label", 1, "Warp"), {
+        family: [piece("label", 2, "Lex")],
+        bridged: [{ node: piece("artist", 8, "Autechre"), release: piece("release", 80, "Incunabula", 1993) }],
+      }),
+    ],
+    4,
+  );
+  assert.deepEqual(ids(nodes), ["artist:8", "label:1", "label:2", "release:80"]);
+});
+
+test("each seed spends the full per-seed cap", () => {
   const nodes = packConnections(
     [
       catalog(piece("artist", 1, "A"), {
@@ -120,9 +148,9 @@ test("each seed spends only its share of the cap", () => {
         aliases: [piece("artist", 21, "B1"), piece("artist", 22, "B2"), piece("artist", 23, "B3")],
       }),
     ],
-    5,
+    3,
   );
-  assert.deepEqual(ids(nodes), ["artist:1", "artist:11", "artist:12", "artist:2", "artist:21"]);
+  assert.deepEqual(ids(nodes), ["artist:1", "artist:11", "artist:12", "artist:2", "artist:21", "artist:22"]);
 });
 
 test("seeds stay when they already fill the cap", () => {

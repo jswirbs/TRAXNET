@@ -7,7 +7,14 @@ import { bitmapOf, bitmapSlow, requestBitmap, revealActive, revealAmount, subscr
 import { isImagePending, onImages, reportBrokenImage, requestImages, subscribeImagePending } from "./images";
 import type { GraphGrowth } from "./cache";
 import { orbGravity } from "./cursor";
-import { DEFAULT_NODE_CAP, MAX_NODE_CAP, MIN_NODE_CAP } from "../../shared/constants";
+import {
+  DEFAULT_NODE_CAP,
+  DEFAULT_RELATED_COUNT,
+  MAX_NODE_CAP,
+  MAX_RELATED_COUNT,
+  MIN_NODE_CAP,
+  MIN_RELATED_COUNT,
+} from "../../shared/constants";
 import type { EntityType, ExploreMode, GraphLink, GraphNode, GraphPayload } from "../../shared/types";
 import { DEFAULT_SHOW, SHOW_FIELDS, SHOW_PREF, mergeGraph, parseShow, serializeShow, showGraph, withoutNodes, type GraphShow, type ShownLink } from "./showGraph";
 import { openSeedChain, pointPastNeighbor, proximityCenterStrength } from "./proximity";
@@ -142,6 +149,8 @@ export function GraphView({
   onHighlight,
   nodeCap,
   onNodeCapChange,
+  relatedCount = DEFAULT_RELATED_COUNT,
+  onRelatedCountChange,
   onSelect,
   onToggleSeed,
   onReplaceSeed,
@@ -167,6 +176,8 @@ export function GraphView({
   onHighlight?: (id: string | null) => void;
   nodeCap: number;
   onNodeCapChange: (value: number) => void;
+  relatedCount?: number;
+  onRelatedCountChange?: (value: number) => void;
   onSelect: (type: DrawNode["entityType"], id: number) => void;
   onToggleSeed?: (node: { entityType: EntityType; discogsId: number; name: string; seed: boolean }) => void;
   onReplaceSeed?: (node: { entityType: EntityType; discogsId: number; name: string }) => void;
@@ -247,8 +258,11 @@ export function GraphView({
     setShow(DEFAULT_SHOW);
     setImagesOn(true);
     if (layout !== "path") setExploreLayout(DEFAULT_LAYOUT);
-    if (showNodeCap) onNodeCapChange(DEFAULT_NODE_CAP);
-  }, [layout, onNodeCapChange, setExploreLayout, setImagesOn, setShow, showNodeCap]);
+    if (showNodeCap) {
+      onNodeCapChange(DEFAULT_NODE_CAP);
+      onRelatedCountChange?.(DEFAULT_RELATED_COUNT);
+    }
+  }, [layout, onNodeCapChange, onRelatedCountChange, setExploreLayout, setImagesOn, setShow, showNodeCap]);
 
   useEffect(() => {
     return onOpenGraphSettings(() => {
@@ -1216,7 +1230,7 @@ export function GraphView({
             {showNodeCap && (
               <div className="graph-cap-block">
                 <label className="graph-cap">
-                  <span>Max nodes</span>
+                  <span>Nodes per seed</span>
                   <input
                     type="range"
                     min={MIN_NODE_CAP}
@@ -1224,8 +1238,22 @@ export function GraphView({
                     step={5}
                     value={nodeCap}
                     onChange={(event) => onNodeCapChange(Number(event.target.value))}
+                    title="Neighborhood nodes drawn around each seed"
                   />
                   <span className="graph-cap-value">{nodeCap}</span>
+                </label>
+                <label className="graph-cap">
+                  <span>Related</span>
+                  <input
+                    type="range"
+                    min={MIN_RELATED_COUNT}
+                    max={MAX_RELATED_COUNT}
+                    step={1}
+                    value={relatedCount}
+                    onChange={(event) => onRelatedCountChange?.(Number(event.target.value))}
+                    title="Related artists, labels, or releases"
+                  />
+                  <span className="graph-cap-value">{relatedCount}</span>
                 </label>
                 <p className="graph-cap-count">{data.nodes.length} shown</p>
               </div>

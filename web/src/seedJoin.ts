@@ -12,18 +12,18 @@ function keyPrefix(key: string): string {
   return split === -1 ? key : key.slice(0, split);
 }
 
-/** Same seeds and view, different node cap. The neighborhood on screen can stay until the new pack is compared. */
+/** Same seeds and view, different node or related cap. The neighborhood on screen can stay until the new pack is compared. */
 export function capOnlyChange(previousKey: string, nextKey: string): boolean {
   if (!previousKey || previousKey === nextKey) return false;
   const previous = previousKey.split("|");
   const next = nextKey.split("|");
   return (
-    previous.length === 4 &&
-    next.length === 4 &&
+    previous.length === 5 &&
+    next.length === 5 &&
     previous[0] === next[0] &&
     previous[1] === next[1] &&
-    previous[3] === next[3] &&
-    previous[2] !== next[2]
+    previous[4] === next[4] &&
+    (previous[2] !== next[2] || previous[3] !== next[3])
   );
 }
 

@@ -51,8 +51,16 @@ export const api = {
   search: (q: string) => getJson<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
   related: (seeds: Seed[], mode: ExploreMode, limit = 25, target?: EntityType) =>
     postJson<RelatedRow[]>("/api/related", { seeds, mode, limit, ...(target ? { target } : {}) }),
-  graph: (seeds: Seed[], mode: ExploreMode, nodeCap: number, target?: EntityType) =>
-    postJson<GraphPayload>("/api/graph", { seeds, mode, nodeCap, ...(target ? { target } : {}) }),
+  graph: (seeds: Seed[], mode: ExploreMode, nodeCap: number, target?: EntityType, relatedCount?: number) =>
+    postJson<GraphPayload>("/api/graph", {
+      seeds,
+      mode,
+      nodeCap,
+      ...(target ? { target } : {}),
+      ...(relatedCount != null ? { relatedCount } : {}),
+    }),
+  exploreRandom: (seeds: Seed[], seed: number, show?: Record<string, boolean>, signal?: AbortSignal) =>
+    postJson<SearchHit>("/api/explore/random", { seeds, seed, ...(show ? { show } : {}) }, signal),
   expand: (type: EntityType, id: number, present: Seed[], limit = 8) =>
     postJson<GraphPayload>("/api/expand", { type, id, present, limit }),
   path: (stops: Seed[], kind: PathKind, seed: number, avoid?: string, show?: Record<string, boolean>) =>

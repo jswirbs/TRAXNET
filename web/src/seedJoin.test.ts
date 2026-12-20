@@ -35,18 +35,18 @@ test("only one seed added to an existing list counts", () => {
 test("a cap or view change does not join the current graph", () => {
   const aurora = hit("artist", 1, "Aurora");
   const mutual = hit("label", 2, "Mutual");
-  assert.equal(joinedSeed("connections||250|artist:1", "connections||250|artist:1,label:2", [aurora], [aurora, mutual])?.id, 2);
-  assert.equal(joinedSeed("connections||250|artist:1", "connections||80|artist:1,label:2", [aurora], [aurora, mutual]), null);
-  assert.equal(joinedSeed("connections||250|artist:1", "related|artist|250|artist:1,label:2", [aurora], [aurora, mutual]), null);
+  assert.equal(joinedSeed("connections||100|10|artist:1", "connections||100|10|artist:1,label:2", [aurora], [aurora, mutual])?.id, 2);
+  assert.equal(joinedSeed("connections||100|10|artist:1", "connections||80|10|artist:1,label:2", [aurora], [aurora, mutual]), null);
+  assert.equal(joinedSeed("connections||100|10|artist:1", "related|artist|100|10|artist:1,label:2", [aurora], [aurora, mutual]), null);
 });
 
 test("only a cap change keeps the same seeds and view", () => {
-  assert.equal(capOnlyChange("connections||250|artist:1", "connections||80|artist:1"), true);
-  assert.equal(capOnlyChange("related|artist|250|artist:1", "related|artist|300|artist:1"), true);
-  assert.equal(capOnlyChange("connections||250|artist:1", "connections||250|artist:1"), false);
-  assert.equal(capOnlyChange("connections||250|artist:1", "related|artist|250|artist:1"), false);
-  assert.equal(capOnlyChange("connections||250|artist:1", "connections||80|artist:1,label:2"), false);
-  assert.equal(capOnlyChange("", "connections||80|artist:1"), false);
+  assert.equal(capOnlyChange("connections||100|10|artist:1", "connections||80|10|artist:1"), true);
+  assert.equal(capOnlyChange("related|artist|100|10|artist:1", "related|artist|100|16|artist:1"), true);
+  assert.equal(capOnlyChange("connections||100|10|artist:1", "connections||100|10|artist:1"), false);
+  assert.equal(capOnlyChange("connections||100|10|artist:1", "related|artist|100|10|artist:1"), false);
+  assert.equal(capOnlyChange("connections||100|10|artist:1", "connections||80|10|artist:1,label:2"), false);
+  assert.equal(capOnlyChange("", "connections||80|10|artist:1"), false);
 });
 
 test("the same pack is the same neighborhood even when order or closed seeds differ", () => {
@@ -112,9 +112,9 @@ test("a seed that is not on screen yet is inserted", () => {
 test("only one seed removed from an existing list counts", () => {
   const aurora = hit("artist", 1, "Aurora");
   const mutual = hit("label", 2, "Mutual");
-  assert.equal(removedSeed("connections||250|artist:1,label:2", "connections||250|artist:1", [aurora, mutual], [aurora])?.id, 2);
-  assert.equal(removedSeed("connections||250|artist:1", "connections||250|", [aurora], []), null);
-  assert.equal(removedSeed("connections||250|artist:1,label:2", "connections||80|artist:1", [aurora, mutual], [aurora]), null);
+  assert.equal(removedSeed("connections||100|10|artist:1,label:2", "connections||100|10|artist:1", [aurora, mutual], [aurora])?.id, 2);
+  assert.equal(removedSeed("connections||100|10|artist:1", "connections||100|10|", [aurora], []), null);
+  assert.equal(removedSeed("connections||100|10|artist:1,label:2", "connections||80|10|artist:1", [aurora, mutual], [aurora]), null);
 });
 
 test("a seed that still touches the other cluster stays, and its own neighbors leave", () => {

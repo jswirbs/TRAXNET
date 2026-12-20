@@ -1,6 +1,14 @@
 import { asNumber, asString, asStrings, withSession } from "../shared/db.js";
 import { keepSeedComponent } from "../shared/connected.js";
-import { DEFAULT_NODE_CAP, IDENTITY_CAP, MAX_NODE_CAP, MIN_NODE_CAP, RELATED_LIST_LIMIT } from "../shared/constants.js";
+import {
+  DEFAULT_NODE_CAP,
+  DEFAULT_RELATED_COUNT,
+  IDENTITY_CAP,
+  MAX_NODE_CAP,
+  MAX_RELATED_COUNT,
+  MIN_NODE_CAP,
+  MIN_RELATED_COUNT,
+} from "../shared/constants.js";
 import { discogsKeys, emptyDiscogsLookup, plainDiscogsText, type DiscogsLookup } from "../shared/discogsText.js";
 import type { EntityType, ExploreMode, GraphLink, GraphNode, GraphPayload, Seed } from "../shared/types.js";
 import { catalog as listed, neoLabel } from "./cypher.js";
@@ -16,13 +24,15 @@ export async function graphFor(
   mode: ExploreMode,
   nodeCap = DEFAULT_NODE_CAP,
   target?: EntityType,
+  relatedCount = DEFAULT_RELATED_COUNT,
 ): Promise<GraphPayload> {
   const cap = Math.min(MAX_NODE_CAP, Math.max(MIN_NODE_CAP, Math.round(nodeCap)));
+  const related = Math.min(MAX_RELATED_COUNT, Math.max(MIN_RELATED_COUNT, Math.round(relatedCount)));
   seeds = uniqueSeeds(await Promise.all(seeds.map(resolveSeed)));
   if (seeds.length === 0) return { nodes: [], links: [] };
   if (mode !== "connections") {
     const chosen = target && seeds.some((seed) => seed.type === target) ? target : seeds[0]!.type;
-    const payload = await relatedGraph(seeds, chosen, cap);
+    const payload = await relatedGraph(seeds, chosen, related);
     const kept = keepSeedComponent(payload.nodes, payload.links);
     await attachGraphExtras(kept.nodes);
     return kept;
@@ -115,8 +125,8 @@ async function connectionsGraph(seeds: Seed[], cap: number): Promise<{ payload: 
   return { payload: { nodes: [...nodes.values()], links }, catalogs };
 }
 
-async function relatedGraph(seeds: Seed[], target: EntityType, cap: number): Promise<GraphPayload> {
-  const rows = await relatedDetailed(seeds, target, RELATED_LIST_LIMIT);
+async function relatedGraph(seeds: Seed[], target: EntityType, relatedCount: number): Promise<GraphPayload> {
+  const rows = await relatedDetailed(seeds, target, relatedCount);
   const nodes = new Map<string, GraphNode>();
   const add = (type: EntityType, id: number, name: string, seed: boolean, year: number | null = null): string | null => {
     const key = `${type}:${id}`;
@@ -126,7 +136,6 @@ async function relatedGraph(seeds: Seed[], target: EntityType, cap: number): Pro
       if (existing.year == null && year != null) existing.year = year;
       return key;
     }
-    if (nodes.size >= cap && !seed) return null;
     nodes.set(key, { id: key, entityType: type, discogsId: id, name, seed, year });
     return key;
   };
@@ -156,7 +165,7 @@ async function relatedGraph(seeds: Seed[], target: EntityType, cap: number): Pro
     }
   }
 
-  await explainRelated(nodes, rows, seeds, target, cap);
+  await explainRelated(nodes, rows, seeds, target);
   await linkAmong(nodes, links);
   return { nodes: [...nodes.values()], links };
 }
@@ -173,7 +182,6 @@ async function explainRelated(
   rows: DetailedRow[],
   seeds: Seed[],
   target: EntityType,
-  cap: number,
 ): Promise<void> {
   const seedLabelIds = seeds.filter((seed) => seed.type === "label").map((seed) => seed.id);
   const seedArtistIds = seeds.filter((seed) => seed.type === "artist").map((seed) => seed.id);
@@ -195,11 +203,11 @@ async function explainRelated(
       );
       if (labels.length > 0) {
         for (const label of labels) {
-          if (!addIfRoom(nodes, cap, "label", label.id, label.name)) continue;
+          if (!addNode(nodes, "label", label.id, label.name)) continue;
           const shared = row.sharedReleases.filter((release) => (release.labelIds ?? []).includes(label.id));
           const pick = newest(shared.map((release) => ({ ...release, year: release.year ?? null })));
           if (pick) {
-            addIfRoom(nodes, cap, "release", pick.id, pick.title, pick.year ?? null);
+            addNode(nodes, "release", pick.id, pick.title, pick.year ?? null);
           } else {
             remember({ artistId: row.id, labelId: label.id, limit: 1 });
             for (const artistId of seedArtistIds) {
@@ -212,7 +220,7 @@ async function explainRelated(
           .sort((a, b) => (b.year ?? -1) - (a.year ?? -1) || a.id - b.id)
           .slice(0, BRIDGE_LIMIT);
         for (const release of shared) {
-          if (!addIfRoom(nodes, cap, "release", release.id, release.title, release.year ?? null)) continue;
+          if (!addNode(nodes, "release", release.id, release.title, release.year ?? null)) continue;
           const labelId = release.labelIds?.find((id) => id > 0) ?? null;
           bareReleases.push({ releaseId: release.id, labelId });
         }
@@ -228,7 +236,7 @@ async function explainRelated(
         BRIDGE_LIMIT,
       );
       for (const artist of artists) {
-        if (!addIfRoom(nodes, cap, "artist", artist.id, artist.name)) continue;
+        if (!addNode(nodes, "artist", artist.id, artist.name)) continue;
         bridges.push({ artistId: artist.id, labelId: row.id, seedLabelIds });
         remember({ artistId: artist.id, labelId: row.id, limit: 1 });
         for (const labelId of seedLabelIds) remember({ artistId: artist.id, labelId, limit: 1 });
@@ -240,7 +248,7 @@ async function explainRelated(
       }
     } else if (target === "release" && row.type === "release") {
       for (const bridge of strongest(row.bridges, BRIDGE_LIMIT)) {
-        addIfRoom(nodes, cap, bridge.type, bridge.id, bridge.name);
+        addNode(nodes, bridge.type, bridge.id, bridge.name);
       }
     }
   }
@@ -257,7 +265,7 @@ async function explainRelated(
       if (pick) onSeed.set(labelId, pick);
     }
     for (const pick of bridgeReleases(related, onSeed, bridge.seedLabelIds)) {
-      addIfRoom(nodes, cap, "release", pick.id, pick.title, pick.year);
+      addNode(nodes, "release", pick.id, pick.title, pick.year);
     }
     drawnByBridge.add(`${bridge.artistId}:${bridge.labelId}`);
     for (const labelId of bridge.seedLabelIds) drawnByBridge.add(`${bridge.artistId}:${labelId}`);
@@ -265,12 +273,12 @@ async function explainRelated(
   for (const side of sides.values()) {
     if (side.limit <= 1 && drawnByBridge.has(`${side.artistId}:${side.labelId}`)) continue;
     for (const pick of take(side.artistId, side.labelId, side.limit)) {
-      addIfRoom(nodes, cap, "release", pick.id, pick.title, pick.year);
+      addNode(nodes, "release", pick.id, pick.title, pick.year);
     }
   }
   if (bareReleases.length > 0) {
     const labels = await issuingLabels(bareReleases);
-    for (const label of labels) addIfRoom(nodes, cap, "label", label.id, label.name);
+    for (const label of labels) addNode(nodes, "label", label.id, label.name);
   }
 }
 
@@ -345,9 +353,8 @@ async function issuingLabels(releases: { releaseId: number; labelId: number | nu
   });
 }
 
-function addIfRoom(
+function addNode(
   nodes: Map<string, GraphNode>,
-  cap: number,
   type: EntityType,
   id: number | null,
   name: string | null,
@@ -360,7 +367,6 @@ function addIfRoom(
     if (existing.year == null && year != null) existing.year = year;
     return key;
   }
-  if (nodes.size >= cap) return null;
   nodes.set(key, { id: key, entityType: type, discogsId: id, name: name ?? String(id), seed: false, year });
   return key;
 }
@@ -492,6 +498,7 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
       },
       aliases: [],
       members: [],
+      family: [],
       bridged: [],
       releases: [],
       directs: [],
@@ -566,6 +573,15 @@ async function seedCatalog(seed: Seed, limit: number): Promise<SeedCatalog> {
          RETURN r.discogsId AS id, r.title AS name, r.year AS year`,
         { id: seed.id },
       ), "release");
+      catalog.family = pieces(await session.run(
+        `MATCH (seed:Label {discogsId: $id})-[:SUBLABEL_OF]-(other:Label)
+         WHERE other <> seed AND ${listed("other")}
+         WITH DISTINCT other
+         RETURN other.discogsId AS id, other.name AS name
+         ORDER BY coalesce(other.releaseCount, 0) DESC, other.name
+         LIMIT ${IDENTITY_CAP}`,
+        { id: seed.id },
+      ), "label");
     } else {
       const artists = await session.run(
         `MATCH (a:Artist)-[:PRIMARY_ON|APPEARS_ON|REMIXED]->(r:Release {discogsId: $id})

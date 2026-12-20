@@ -165,9 +165,31 @@ main {
   border: 1px solid var(--line);
   border-radius: 0;
   background: var(--bg);
-  padding: 6px 8px;
+  padding: 6px 32px 6px 8px;
   text-overflow: ellipsis;
 }
+
+.search-walk {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  line-height: 1;
+  font-size: 16px;
+  color: inherit;
+  transform: translateY(-50%);
+}
+
+.search-walk svg { width: 16px; height: 16px; display: block; }
+.search-walk:disabled { opacity: 0.35; cursor: default; }
 
 .hits, .rows { list-style: none; margin: 12px 0 0; padding: 0; }
 
@@ -317,7 +339,16 @@ main {
 .chip button { padding: 2px 6px; }
 .chip .chip-name { padding-right: 2px; }
 .chip .chip-x { padding-left: 2px; }
+.chip .ellipsis { padding-right: 2px; }
 .chip.on { font-weight: bold; }
+.chip-walk .chip-name {
+  display: inline-block;
+  min-width: 8ch;
+  padding: 2px 2px 2px 6px;
+  cursor: default;
+  font-weight: bold;
+}
+.chip-scramble { cursor: default; }
 
 .toggle {
   display: flex;
@@ -480,6 +511,12 @@ main {
 .search-suggest li:last-child button { border-bottom: 0; }
 .search-suggest strong,
 .search-suggest small { display: block; }
+.search-suggest strong { min-width: 0; font-weight: normal; }
+.search-suggest li.active .row-name {
+  font-style: italic;
+  /* Italic leans past the advance width; overflow would clip the last glyph. */
+  padding-right: 0.2em;
+}
 .search-suggest-empty { padding: 6px 8px; }
 
 .path-rule {
@@ -1057,7 +1094,7 @@ main {
 
 .context-menu button + button { border-top: 1px solid var(--line); }
 
-.graph-settings-panel .graph-cap-block { display: grid; gap: 2px; }
+.graph-settings-panel .graph-cap-block { display: grid; gap: 6px; }
 
 .graph-settings-panel .graph-cap {
   display: flex;

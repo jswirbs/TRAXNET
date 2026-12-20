@@ -1,5 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_NODE_CAP, MAX_NODE_CAP, MIN_NODE_CAP, RELATED_LIST_LIMIT } from "../../shared/constants";
+import {
+  DEFAULT_NODE_CAP,
+  DEFAULT_RELATED_COUNT,
+  MAX_NODE_CAP,
+  MAX_RELATED_COUNT,
+  MIN_NODE_CAP,
+  MIN_RELATED_COUNT,
+} from "../../shared/constants";
 import type { AboutMention, EntityDetail, EntityType, GraphPayload, ImageNodeResult, PathPayload, RelatedRow, SearchHit, Seed } from "../../shared/types";
 import { ApiError, api } from "./api";
 import { imageKey, onImages, requestImages } from "./images";
@@ -7,10 +14,10 @@ import { EMPTY_GROWTH, cachedDetail, exploreCache, pathCache, storeDetail, type 
 import { ExplorePanel } from "./ExplorePanel";
 import { GraphView } from "./GraphView";
 import { hrefFor, refKey, sameNav, seedTypes, type NavState } from "./nav";
-import { PathPanel, pathProblemTitle } from "./PathPanel";
+import { PathPanel, pathProblemTitle, ShuffleIcon } from "./PathPanel";
 import { usePref } from "./prefs";
 import { DEFAULT_SHOW, SHOW_PREF, parseShow, serializeShow } from "./showGraph";
-import { SearchSuggest } from "./SearchSuggest";
+import { SearchSuggest, useSearchActive } from "./SearchSuggest";
 import {
   bakeGrowth,
   capOnlyChange,
@@ -53,12 +60,18 @@ function nodeHit(node: { entityType: EntityType; discogsId: number; name: string
 
 function parseNodeCap(raw: string): number | null {
   const value = Number(raw);
-  if (!Number.isInteger(value) || value < MIN_NODE_CAP || value > MAX_NODE_CAP) return null;
+  if (!Number.isInteger(value)) return null;
+  return Math.min(MAX_NODE_CAP, Math.max(MIN_NODE_CAP, value));
+}
+
+function parseRelatedCount(raw: string): number | null {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < MIN_RELATED_COUNT || value > MAX_RELATED_COUNT) return null;
   return value;
 }
 
-function exploreCacheKey(seeds: SearchHit[], view: string, cap: number, related: string): string {
-  return `${view}|${related}|${cap}|${seeds.map((seed) => refKey(seed)).join(",")}`;
+function exploreCacheKey(seeds: SearchHit[], view: string, cap: number, related: string, relatedCount: number): string {
+  return `${view}|${related}|${cap}|${relatedCount}|${seeds.map((seed) => refKey(seed)).join(",")}`;
 }
 
 function pathCacheKey(a: SearchHit, b: SearchHit, kind: string, seed: number, showKey: string): string {
@@ -145,9 +158,17 @@ export function App() {
   navigateRef.current = navigate;
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const searchNav = useSearchActive(hits);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchedQuery, setSearchedQuery] = useState<string | null>(null);
+  const [exploreWalking, setExploreWalking] = useState(false);
+  const [exploreWalkLanding, setExploreWalkLanding] = useState<SearchHit | null>(null);
+  const [exploreWalkNote, setExploreWalkNote] = useState<string | null>(null);
+  const [pendingSeedKeys, setPendingSeedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const exploreWalkAbort = useRef<AbortController | null>(null);
+  const exploreWalkLandingRef = useRef<SearchHit | null>(null);
+  exploreWalkLandingRef.current = exploreWalkLanding;
   const [detail, setDetail] = useState<EntityDetail | null>(null);
   const [missing, setMissing] = useState<AboutMention | null>(null);
   const [detailEpoch, setDetailEpoch] = useState(0);
@@ -169,6 +190,13 @@ export function App() {
   const [exploreLoading, setExploreLoading] = useState(false);
   const [nodeCap, setNodeCap] = usePref("traxnet-node-cap", DEFAULT_NODE_CAP, parseNodeCap, (value) => String(value));
   const [graphCap, setGraphCap] = useState(nodeCap);
+  const [relatedCount, setRelatedCount] = usePref(
+    "traxnet-related-count",
+    DEFAULT_RELATED_COUNT,
+    parseRelatedCount,
+    (value) => String(value),
+  );
+  const [graphRelated, setGraphRelated] = useState(relatedCount);
 
   const stops: Array<SearchHit | null> = [nav.path.a, nav.path.b];
   const [focused, setFocused] = useState(0);
@@ -186,7 +214,7 @@ export function App() {
   const [pathLoading, setPathLoading] = useState(false);
 
   const relatedTarget = exploreMode === "related" ? (nav.explore.related ?? seeds[0]?.type ?? "") : "";
-  const exploreKey = exploreCacheKey(seeds, exploreMode, graphCap, relatedTarget);
+  const exploreKey = exploreCacheKey(seeds, exploreMode, graphCap, relatedTarget, graphRelated);
   const exploreKeyRef = useRef(exploreKey);
   exploreKeyRef.current = exploreKey;
   const graphRef = useRef(graph);
@@ -239,6 +267,11 @@ export function App() {
     const handle = setTimeout(() => setGraphCap(nodeCap), 250);
     return () => clearTimeout(handle);
   }, [nodeCap]);
+
+  useEffect(() => {
+    const handle = setTimeout(() => setGraphRelated(relatedCount), 250);
+    return () => clearTimeout(handle);
+  }, [relatedCount]);
 
   useEffect(() => {
     const q = query.trim();
@@ -408,12 +441,13 @@ export function App() {
       setGraph(null);
       setGrowth(EMPTY_GROWTH);
       setExploreLoading(false);
+      setPendingSeedKeys(new Set());
       heldSeeds.current = [];
       heldKey.current = "";
       return;
     }
     const body: Seed[] = seeds.map(({ type, id }) => ({ type, id }));
-    const listLimit = exploreMode === "connections" ? graphCap : RELATED_LIST_LIMIT;
+    const listLimit = exploreMode === "connections" ? graphCap : graphRelated;
     const target = exploreMode === "related" ? (seeds[0] ? (nav.explore.related ?? seeds[0].type) : undefined) : undefined;
     const cached = exploreCache.get(exploreKey);
     if (cached) {
@@ -422,6 +456,7 @@ export function App() {
       setGrowth(cached.growth);
       setExploreError(null);
       setExploreLoading(false);
+      setPendingSeedKeys(new Set());
       heldSeeds.current = seeds;
       heldKey.current = exploreKey;
       return;
@@ -432,7 +467,8 @@ export function App() {
       let cancelled = false;
       setExploreError(null);
       setExploreLoading(false);
-      Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(body, exploreMode, graphCap, target)])
+      setPendingSeedKeys(new Set());
+      Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(body, exploreMode, graphCap, target, graphRelated)])
         .then(([nextRows, nextGraph]) => {
           if (cancelled) return;
           const current = graphRef.current ?? base;
@@ -458,9 +494,10 @@ export function App() {
     if (joined && base && base.nodes.length > 0) {
       let cancelled = false;
       setExploreError(null);
+      setPendingSeedKeys(new Set([refKey(joined)]));
       const seedBody: Seed[] = [{ type: joined.type, id: joined.id }];
       const baked = bakeGrowth(base, growthRef.current);
-      Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(seedBody, exploreMode, graphCap, target)])
+      Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(seedBody, exploreMode, graphCap, target, graphRelated)])
         .then(([nextRows, delta]) => {
           if (cancelled) return;
           const entry = {
@@ -473,6 +510,7 @@ export function App() {
           setGraph(entry.graph);
           setGrowth(entry.growth);
           setExploreLoading(false);
+          setPendingSeedKeys(new Set());
           heldSeeds.current = seeds;
           heldKey.current = exploreKey;
         })
@@ -480,6 +518,7 @@ export function App() {
           if (cancelled) return;
           setExploreError(reason instanceof Error ? reason.message : String(reason));
           setExploreLoading(false);
+          setPendingSeedKeys(new Set());
         });
       return () => {
         cancelled = true;
@@ -501,6 +540,7 @@ export function App() {
       setGraph(trimmed);
       setGrowth(keptGrowth);
       setExploreLoading(false);
+      setPendingSeedKeys(new Set());
       heldSeeds.current = seeds;
       heldKey.current = exploreKey;
       api
@@ -521,10 +561,11 @@ export function App() {
     let cancelled = false;
     setExploreError(null);
     setExploreLoading(true);
+    setPendingSeedKeys(new Set(seeds.map((seed) => refKey(seed))));
     setRows([]);
     setGraph(null);
     setGrowth(EMPTY_GROWTH);
-    Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(body, exploreMode, graphCap, target)])
+    Promise.all([api.related(body, exploreMode, listLimit, target), api.graph(body, exploreMode, graphCap, target, graphRelated)])
       .then(([nextRows, nextGraph]) => {
         if (cancelled) return;
         const entry = {
@@ -537,6 +578,7 @@ export function App() {
         setGraph(nextGraph);
         setGrowth(entry.growth);
         setExploreLoading(false);
+        setPendingSeedKeys(new Set());
         heldSeeds.current = seeds;
         heldKey.current = exploreKey;
       })
@@ -547,6 +589,7 @@ export function App() {
         setGrowth(EMPTY_GROWTH);
         setExploreError(reason instanceof Error ? reason.message : String(reason));
         setExploreLoading(false);
+        setPendingSeedKeys(new Set());
       });
     return () => {
       cancelled = true;
@@ -554,6 +597,13 @@ export function App() {
     // The key already covers the seeds, the view, and the debounced cap. Seed array identity changes every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exploreKey]);
+
+  useEffect(() => {
+    if (!exploreWalkLanding) return;
+    const key = refKey(exploreWalkLanding);
+    const stillSeed = seeds.some((seed) => refKey(seed) === key);
+    if (!stillSeed || exploreError) setExploreWalkLanding(null);
+  }, [exploreWalkLanding, seeds, exploreError]);
 
   function rollRandom() {
     rolling.current = true;
@@ -763,10 +813,66 @@ export function App() {
     });
   }
 
+  function cancelExploreRandom() {
+    exploreWalkAbort.current?.abort();
+    exploreWalkAbort.current = null;
+    setExploreWalking(false);
+    const landing = exploreWalkLandingRef.current;
+    if (!landing) return;
+    setExploreWalkLanding(null);
+    removeSeed(landing);
+  }
+
+  async function exploreRandom() {
+    if (exploreWalking || exploreWalkLandingRef.current) return;
+    exploreWalkAbort.current?.abort();
+    const abort = new AbortController();
+    exploreWalkAbort.current = abort;
+    setExploreWalking(true);
+    setExploreWalkLanding(null);
+    setExploreWalkNote(null);
+    const current = navRef.current.explore.seeds;
+    try {
+      const hit = await api.exploreRandom(
+        current.map(({ type, id }) => ({ type, id })),
+        Date.now(),
+        pathShow,
+        abort.signal,
+      );
+      if (abort.signal.aborted) return;
+      const exists = navRef.current.explore.seeds.some((seed) => seed.type === hit.type && seed.id === hit.id);
+      if (!exists) setExploreWalkLanding(hit);
+      addSeed(hit);
+    } catch (reason) {
+      if (abort.signal.aborted) return;
+      const code = reason instanceof ApiError ? reason.code : "";
+      setExploreWalkNote(
+        code === "no_walk"
+          ? "Couldn't find a random seed from here"
+          : code === "timeout"
+            ? "The random walk timed out"
+            : "The random walk failed",
+      );
+    } finally {
+      if (exploreWalkAbort.current === abort) {
+        exploreWalkAbort.current = null;
+        setExploreWalking(false);
+      }
+    }
+  }
+
   function addSeed(hit: SearchHit) {
     setQuery("");
     setHits([]);
+    setExploreWalkNote(null);
     const exists = seeds.some((seed) => seed.type === hit.type && seed.id === hit.id);
+    if (!exists) {
+      setPendingSeedKeys((current) => {
+        const next = new Set(current);
+        next.add(refKey(hit));
+        return next;
+      });
+    }
     go({
       ...nav,
       mode: "explore",
@@ -954,9 +1060,8 @@ export function App() {
                         event.currentTarget.blur();
                         return;
                       }
-                      if (event.key === "Enter" && searchOpen && hits[0]) {
-                        event.preventDefault();
-                        addSeed(hits[0]);
+                      if (searchOpen && searchedQuery != null && query.trim().length > 0) {
+                        searchNav.onKeyDown(event, addSeed);
                       }
                     }}
                     placeholder="Search artists, labels, or releases"
@@ -965,13 +1070,35 @@ export function App() {
                     aria-autocomplete="list"
                     autoComplete="off"
                     spellCheck={false}
+                    disabled={exploreWalking || exploreWalkLanding != null}
                   />
+                  <button
+                    type="button"
+                    className="search-walk"
+                    aria-label={seeds.length === 0 ? "Random artist or label" : "Random walk from the latest seed"}
+                    title={exploreWalking || exploreWalkLanding ? "Walking…" : seeds.length === 0 ? "Random artist or label" : "Random walk from the latest seed"}
+                    aria-busy={exploreWalking || exploreWalkLanding != null}
+                    disabled={exploreWalking || exploreWalkLanding != null}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      void exploreRandom();
+                    }}
+                  >
+                    <ShuffleIcon />
+                  </button>
                   {searchOpen && searchedQuery != null && query.trim().length > 0 && (
-                    <SearchSuggest hits={hits} onPick={(hit) => addSeed(hit)} />
+                    <SearchSuggest
+                      hits={hits}
+                      active={searchNav.active}
+                      onActive={searchNav.setActive}
+                      onPick={(hit) => addSeed(hit)}
+                    />
                   )}
                 </span>
               </label>
               {searchError && <p className="error">{searchError}</p>}
+              {exploreWalkNote && <p className="error">{exploreWalkNote}</p>}
             </>
           )}
           {mode === "explore" ? (
@@ -983,6 +1110,11 @@ export function App() {
               error={exploreError}
               loading={exploreLoading}
               onRemoveSeed={removeSeed}
+              walking={exploreWalking || exploreWalkLanding != null}
+              landingSeed={exploreWalkLanding}
+              pendingSeedKeys={pendingSeedKeys}
+              onCancelWalk={cancelExploreRandom}
+              onWalkSettled={() => setExploreWalkLanding(null)}
               relatedType={nav.explore.related ?? seeds[0]?.type ?? null}
               onMode={(view) => go({ ...nav, explore: { ...nav.explore, view } }, { replace: true })}
               onRelated={(type) =>
@@ -1055,6 +1187,8 @@ export function App() {
               onHighlight={setGraphHoverId}
               nodeCap={nodeCap}
               onNodeCapChange={setNodeCap}
+              relatedCount={relatedCount}
+              onRelatedCountChange={setRelatedCount}
               onSelect={openDetail}
               seedCount={seeds.length}
               growth={growth}
@@ -1076,6 +1210,8 @@ export function App() {
               selectedId={selectedId}
               nodeCap={nodeCap}
               onNodeCapChange={setNodeCap}
+              relatedCount={relatedCount}
+              onRelatedCountChange={setRelatedCount}
               onSelect={openDetail}
               onExploreNode={exploreNode}
               onSetStop={(node, index) => fillStop(nodeHit(node), index)}

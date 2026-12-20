@@ -134,19 +134,15 @@ export async function exploreRows(seeds: Seed[], mode: ExploreMode, limit = 25, 
   }
   const shared = seeds.length >= 2 ? await sharedConnectionReleases(seeds, excluded) : [];
   const sharedIds = new Set(shared.map((row) => `release:${row.id}`));
-  const room = Math.max(0, limit - seeds.length - shared.length);
-  const budgets = splitShares(room, seeds.length);
-  const groups = await Promise.all(
-    seeds.map((seed, index) => connectionHits(seed, (budgets[index] ?? 0) + shared.length, excluded)),
-  );
+  const groups = await Promise.all(seeds.map((seed) => connectionHits(seed, limit, excluded)));
   const tagged = groups.flatMap((hits, index) =>
     hits
       .filter((hit) => !sharedIds.has(`${hit.type}:${hit.id}`))
-      .slice(0, budgets[index])
+      .slice(0, limit)
       .map((hit) => ({ ...hit, seed: seeds[index]! })),
   );
-  const rest = rowsFromTagged(tagged, room, "seen").map(withoutGraphFields);
-  return [...shared, ...rest].slice(0, limit);
+  const rest = rowsFromTagged(tagged, tagged.length, "seen").map(withoutGraphFields);
+  return [...shared, ...rest];
 }
 
 function exclusionsFor(seeds: Seed[]): { labelIds: number[]; artistIds: number[] } {
@@ -161,13 +157,14 @@ async function connectionHits(seed: Seed, limit: number, excluded: Set<string>):
   const seedName = await lookupName(seed);
   const targets: EntityType[] =
     seed.type === "artist" ? ["label", "release"] : seed.type === "label" ? ["artist", "release"] : ["artist", "label"];
-  const [groups, aliases, members] = await Promise.all([
+  const [groups, aliases, members, family] = await Promise.all([
     Promise.all(targets.map((target) => walk(seed, seedName, target, limit))),
     seed.type === "artist" ? artistAliasHits(seed.id, seedName) : Promise.resolve([]),
     seed.type === "artist" ? artistMemberHits(seed.id, seedName) : Promise.resolve([]),
+    seed.type === "label" ? labelFamilyHits(seed.id, seedName) : Promise.resolve([]),
   ]);
-  const identity = mergeIdentityHits(aliases, members);
-  const listed = new Set(identity.map((hit) => `artist:${hit.id}`));
+  const identity = [...mergeIdentityHits(aliases, members), ...family];
+  const listed = new Set(identity.map((hit) => `${hit.type}:${hit.id}`));
   const visible = (hit: Hit) => !excluded.has(`${hit.type}:${hit.id}`);
   const rest = orderConnections(
     seed.type,
@@ -201,13 +198,6 @@ function orderConnections(seedType: EntityType, hits: Hit[]): Hit[] {
   others.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
   releases.sort((a, b) => (b.year ?? -1) - (a.year ?? -1) || a.name.localeCompare(b.name));
   return seedType === "release" ? others : [...others, ...releases];
-}
-
-function splitShares(total: number, count: number): number[] {
-  if (count <= 0) return [];
-  const base = Math.floor(total / count);
-  const extra = total % count;
-  return Array.from({ length: count }, (_, index) => base + (index < extra ? 1 : 0));
 }
 
 type TaggedHit = Hit & { seed: Seed; similar?: boolean };
@@ -1464,6 +1454,33 @@ async function artistAliasHits(id: number, seedName: string): Promise<Hit[]> {
     reason: { seedName, direct: `Alias of ${seedName}`, identity: ["alias" as const] },
     bridges: [],
   }));
+}
+
+async function labelFamilyHits(id: number, seedName: string): Promise<Hit[]> {
+  const records = await run(
+    `MATCH (seed:Label {discogsId: $id})-[rel:SUBLABEL_OF]-(other:Label)
+     WHERE other <> seed AND ${catalog("other")}
+     WITH DISTINCT other, rel
+     RETURN other.discogsId AS id, other.name AS name, other.thumbUrl AS thumbUrl,
+            CASE WHEN startNode(rel) = other THEN 'sublabel' ELSE 'parent' END AS relation
+     ORDER BY coalesce(other.releaseCount, 0) DESC, other.name
+     LIMIT ${IDENTITY_CAP}`,
+    { id },
+  );
+  return records.map((record) => {
+    const relation = String(record.get("relation")) === "parent" ? "parent" : "sublabel";
+    const direct = relation === "parent" ? `Parent label of ${seedName}` : `Sublabel of ${seedName}`;
+    return {
+      type: "label" as const,
+      id: num(record, "id"),
+      name: String(record.get("name")),
+      score: 0,
+      thumbUrl: asString(record.get("thumbUrl")),
+      ...EMPTY_CARD,
+      reason: { seedName, direct, sublabel: { relation, otherName: seedName } },
+      bridges: [],
+    };
+  });
 }
 
 async function artistMemberHits(id: number, seedName: string): Promise<Hit[]> {
